@@ -19,6 +19,10 @@ const EMPTY_DOC: DocState = Object.freeze(emptyDoc());
 export const activeDoc = (app: AppState): DocState =>
   (app.activeDocId !== null ? app.documents.get(app.activeDocId) : undefined) ?? EMPTY_DOC;
 
+/** The shown document's id; null at the picker. What is read aloud is named under it, so the same place in
+ *  another brief is another thing. */
+export const selectDocId = (app: AppState): string | null => app.activeDocId;
+
 /** The document the live run writes into; null when no run. */
 export const runDoc = (app: AppState): DocState | null =>
   app.runDocId !== null ? app.documents.get(app.runDocId) ?? null : null;

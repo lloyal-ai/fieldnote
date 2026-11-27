@@ -16,6 +16,7 @@ import { representationUrl } from "@lloyal-labs/media";
 import { APP } from "../presentation.js";
 import { DeleteMe } from "./DeleteMe.js";
 import { SettingsDialog } from "./SettingsDialog.js";
+import { CallCaptions, CallControl, onCall, useCall } from "./Call.js";
 
 /** The mark, the name, a new brief, settings, and the control that puts the panel away.
  *  Collapsed, the name and the library go and the rail keeps the mark and the
@@ -189,7 +190,8 @@ function RunBar(): ReactElement {
   }, [live]);
   const elapsed = banked + (resumedAt !== null ? now - resumedAt : 0);
   const eta = live ? etaOf(paceFor(depth, shape), tasks, elapsed) : null;
-  const word = live && closing ? "Closing" : live && paused ? "Held" : status;
+  const calling = onCall(useCall());
+  const word = calling ? "On a call" : live && closing ? "Closing" : live && paused ? "Held" : status;
   return (
     <div style={S.runbar}>
       <span style={S.status}>
@@ -227,6 +229,7 @@ function RunBar(): ReactElement {
           </button>
         </>
       )}
+      <CallControl busy={live} />
       {live && eta && (
         <span style={{ ...S.progress, width: `${Math.round(eta.fraction * 100)}%` }} />
       )}
@@ -274,6 +277,7 @@ export function Shell({ children, dock, library }: {
         <Notice />
         <div ref={canvasRef} style={S.canvas}>
           <RunBar />
+          <CallCaptions />
           {children}
         </div>
         <div style={S.dock}>{dock}</div>

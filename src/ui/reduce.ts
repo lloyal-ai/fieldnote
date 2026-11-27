@@ -67,6 +67,8 @@ const SCOPE: Record<WorkflowEvent['type'], Scope> = {
   // an attaching video's conversation with the host belongs to the composer that started it
   'video:capabilities': 'ignored', 'video:progress': 'ignored', 'video:composed': 'ignored',
   'video:error': 'ignored', 'video:cancelled': 'ignored',
+  // a live stream's conversation with the host belongs to the control that opened it
+  'live:capabilities': 'ignored', 'live:opened': 'ignored', 'live:closed': 'ignored', 'live:error': 'ignored',
   'query': 'own', 'doc': 'own', 'doc:active': 'own', 'run:aborted': 'own', 'ui:error': 'own',
   'agent:trace': 'ignored', 'host:resources': 'ignored',   // the dev pane folds these itself
   // session facts

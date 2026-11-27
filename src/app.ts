@@ -5,11 +5,15 @@
  * To read on, follow `harness`: it puts together the brief (what a reader can do, and what happens when they
  * do), the research the brief is handed (what the model does), and the library (what is kept).
  */
+import { each } from "effection";
 import type { Operation, Signal } from "effection";
 import type { SessionContext } from "@lloyal-labs/sdk";
 import type { EventBus } from "@lloyal-labs/binding";
 import { initializeHarness, Services, useExecution, useVideoCommands, useVoiceCommands, serveCommands, serveDefaults } from "@lloyal-labs/rig";
+import type { TranscriptionPolicy } from "@lloyal-labs/rig";
 import { settings } from "@lloyal-labs/rig/node";
+import { useLiveCommands } from "@lloyal-labs/live";
+import type { LiveStream } from "@lloyal-labs/live";
 import { createCorpusAbility } from "@lloyal-labs/corpus-ability";
 import { createWebAbility } from "@lloyal-labs/web-ability";
 import { createDocumentsAbility } from "@lloyal-labs/documents-ability";
@@ -54,31 +58,33 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   // The three parts. `run` owns whatever long work is live, one operation at a time: a new one waits for the
   // last one's cleanup, and Stop can always reach what is running.
   const run = yield* useExecution();
-  const voice = yield* useVoiceCommands({
-    wire,
-    // The bias nudges the decoder; the replacement guarantees the spelling. It runs last, after the optional
-    // formatting seam, so nothing downstream can undo it.
-    transcribe: function* (audio) {
-      const asr = (yield* Services.get())?.transcription;
-      if (!asr) throw new Error("Transcription is not available.");
-      const terms = lexicon.terms();
-      const heard = yield* asr.transcribe(audio, terms.length > 0 ? { terms, strength: "hint" } : undefined);
-      const shaped = yield* formatTranscript(heard.text);
-      return { ...heard, rawText: heard.text, text: replace(lexicon.entries(), shaped).text };
-    },
-  });
-  const video = yield* useVideoCommands({
-    wire,
-    config: runner.config,   // an attached video, composed from its frames and soundtrack
+  // How this app shapes transcribed words, wherever they are transcribed. The bias nudges the decoder; the
+  // replacement guarantees the spelling. It runs last, after the optional formatting seam, so nothing downstream
+  // can undo it.
+  const words = {
     bias: () => {
       const terms = lexicon.terms();
       return terms.length > 0 ? { terms, strength: "hint" } : undefined;
     },
-    transcript: function* (segment) {
-      const shaped = yield* formatTranscript(segment.text);
-      return { ...segment, text: replace(lexicon.entries(), shaped).text };
+    transcript: function* (heard) {
+      const shaped = yield* formatTranscript(heard.text);
+      return { ...heard, text: replace(lexicon.entries(), shaped).text };
+    },
+  } satisfies TranscriptionPolicy;
+  const voice = yield* useVoiceCommands({
+    wire,
+    // Dictation keeps the transcriber's own words beside the app's.
+    transcribe: function* (audio) {
+      const asr = (yield* Services.get())?.transcription;
+      if (!asr) throw new Error("Transcription is not available.");
+      const heard = yield* asr.transcribe(audio, words.bias());
+      return { ...(yield* words.transcript(heard)), rawText: heard.text };
     },
   });
+  const video = yield* useVideoCommands({ wire, config: runner.config, ...words });   // an attached video, composed from its frames and soundtrack
+  // A live stream the view opens: the speech service speaks what it is asked to, and what the view's microphone
+  // hears is said back as it is heard.
+  const live = yield* useLiveCommands({ wire, ...words, ...(process.env.LLOYAL_DEV ? { join: traceCall } : {}) });
   const library = yield* openLibrary(() => runner.config().sources.outputDir, { events, registry, wire, run, abilities });
   const brief = briefs({ session, library, run, wire, config: runner.config, research });   // hand it another planner or writer here
   yield* wire.send({ type: "weights:done" });   // ready: the model is resident and the abilities are enabled
@@ -90,8 +96,19 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   // What happens when a handler throws, a command has no handler, or the run can no longer be trusted is rig's
   // (`serveDefaults`); what this app gives up on a failed handler is its own: the run in flight.
   if (runner.initialQuery) yield* brief.submit(runner.initialQuery);
-  yield* serveCommands<Command>(commands, [brief, library, voice, video, lexiconCommands({ wire, lexicon }), settings({ runner, registry, store, wire, abilities, config })],
+  yield* serveCommands<Command>(commands, [brief, library, voice, video, live, lexiconCommands({ wire, lexicon }), settings({ runner, registry, store, wire, abilities, config })],
     serveDefaults({ wire, run, abandon: brief.abortRun }));
+}
+
+/** In development, everything on a call's record goes to the log with how far behind its own sound it was said:
+ *  the engine's clock now, against when the track started and where on it the fact ends. */
+function* traceCall(stream: LiveStream): Operation<void> {
+  for (const fact of yield* each(stream.facts)) {
+    const track = stream.tracks.get(fact.track);
+    const behindMs = track ? Math.round(Date.now() - (track.startedAt + (fact.endSample / track.sampleRate) * 1000)) : null;
+    console.error(`[live] ${stream.address} ${fact.type} ${fact.track} ${fact.startSample}..${fact.endSample} behind=${behindMs}ms ${JSON.stringify(fact.text)}`);
+    yield* each.next();
+  }
 }
 
 /** A terminal with nobody at it: one question, no plan review, and the brief's outcome is the exit code. */

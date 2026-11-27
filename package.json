@@ -43,12 +43,14 @@
     "@lloyal-labs/desktop": "^0.4.1",
     "@lloyal-labs/dev-tools": "^0.6.1",
     "@lloyal-labs/documents-ability": "file:vendor/lloyal__documents-0.3.2.tgz",
+    "@lloyal-labs/live": "^0.1.0",
     "@lloyal-labs/lloyal-agents": "^7.3.0",
     "@lloyal-labs/lloyal.node": "^4.2.0",
     "@lloyal-labs/media": "^0.4.0",
     "@lloyal-labs/rig": "^7.0.0",
     "@lloyal-labs/sdk": "^5.2.0",
     "@lloyal-labs/ui": "^0.4.0",
+    "@lloyal-labs/web-ability": "file:vendor/lloyal__web-3.0.1.tgz",
     "effection": "^4.1.0",
     "eta": "^4.6.0",
     "ink": "^7.1.1",
@@ -57,9 +59,9 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "sharp": "^0.35.4",
+    "sherpa-onnx-node": "^2.0.3",
     "yaml": "^2.9.0",
-    "zod": "^4.6.5",
-    "@lloyal-labs/web-ability": "file:vendor/lloyal__web-3.0.1.tgz"
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

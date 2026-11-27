@@ -9,7 +9,10 @@ model:
     id: qwen3-reranker-0.6b-q8
   vision: {}
   transcription:
-    id: qwen3-asr-0.6b-q8
+    runner: sherpa
+    id: parakeet-tdt-0.6b-v2-int8
+  speech:
+    id: pocket-tts-2026-10-int8
 
 sources:
   outputDir: reports

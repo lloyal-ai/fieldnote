@@ -6,7 +6,7 @@
  * rig owns two vocabularies that sit beside the brief's own: the controls of a live run (`RunCommand`) and
  * settings (`SettingsCommand`, `SettingsEvent`). Node-free, so a view imports this without importing the engine.
  */
-import type { VideoCommand, VideoEvent, VoiceCommand, VoiceEvent } from "@lloyal-labs/binding";
+import type { LiveCommand, LiveEvent, VideoCommand, VideoEvent, VoiceCommand, VoiceEvent } from "@lloyal-labs/binding";
 import type { AgentEvent } from "@lloyal-labs/lloyal-agents";
 import type { HostResourcesEvent } from "@lloyal-labs/rig";
 import type { Descriptor } from "@lloyal-labs/media";
@@ -151,7 +151,7 @@ export type LexiconCommand =
   | { type: "add_lexicon_term"; term: string; heardAs?: string[] }
   | { type: "remove_lexicon_term"; term: string };
 
-export type Command = VoiceCommand | VideoCommand | BriefCommand | LibraryCommand | RunCommand | LexiconCommand | SettingsCommand<Config> | { type: "quit" };
+export type Command = VoiceCommand | VideoCommand | LiveCommand | BriefCommand | LibraryCommand | RunCommand | LexiconCommand | SettingsCommand<Config> | { type: "quit" };
 
 // ── Events ───────────────────────────────────────────────────────
 
@@ -211,7 +211,7 @@ export type LibraryEvent =
  *  every brief and edit, and what a view edits is what the next dictation is biased with. */
 export type LexiconEvent = { type: "lexicon:state"; entries: LexiconEntry[] };
 
-export type WorkflowEvent = VoiceEvent | VideoEvent | AgentEvent | BriefEvent | LibraryEvent | LexiconEvent | SettingsEvent<Config, Origin> | HostResourcesEvent;
+export type WorkflowEvent = VoiceEvent | VideoEvent | LiveEvent | AgentEvent | BriefEvent | LibraryEvent | LexiconEvent | SettingsEvent<Config, Origin> | HostResourcesEvent;
 
 // ── The small builders ───────────────────────────────────────────
 
