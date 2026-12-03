@@ -211,7 +211,24 @@ export type LibraryEvent =
  *  every brief and edit, and what a view edits is what the next dictation is biased with. */
 export type LexiconEvent = { type: "lexicon:state"; entries: LexiconEntry[] };
 
-export type WorkflowEvent = VoiceEvent | VideoEvent | LiveEvent | AgentEvent | BriefEvent | LibraryEvent | LexiconEvent | SettingsEvent<Config, Origin> | HostResourcesEvent;
+// ── SPIKE: a meeting's own facts (2026-11-28; provisional, not for commit) ──
+/** Where a delegated task stands. */
+export type MeetingTaskState = "delegated" | "cancelled" | "done" | "failed";
+/** What a participant of a meeting is doing now, as its tile shows it. An agent is `joining` from the moment the
+ *  call is placed until it has picked up: the call rings, and nobody is heard yet. */
+export type MeetingDoing = "joining" | "listening" | "thinking" | "speaking";
+
+/** What the app says of a meeting beside what its agents say of themselves: that one is on; each task it has
+ *  delegated, by the number its agent's key carries (`task-<n>`), with the words of the task and where it
+ *  stands; what each participant is doing now; and what each said, in the order it was said. A participant is
+ *  named as the stream names it: `user` is the person, `agent` the agent they talk to. */
+export type MeetingEvent =
+  | { type: "meeting:open" }
+  | { type: "meeting:closed" }
+  | { type: "meeting:task"; task: number; words: string; state: MeetingTaskState }
+  | { type: "meeting:participant"; participant: string; doing: MeetingDoing };
+
+export type WorkflowEvent = VoiceEvent | VideoEvent | LiveEvent | AgentEvent | BriefEvent | LibraryEvent | LexiconEvent | SettingsEvent<Config, Origin> | HostResourcesEvent | MeetingEvent;
 
 // ── The small builders ───────────────────────────────────────────
 

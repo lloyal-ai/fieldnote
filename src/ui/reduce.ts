@@ -69,6 +69,9 @@ const SCOPE: Record<WorkflowEvent['type'], Scope> = {
   'video:error': 'ignored', 'video:cancelled': 'ignored',
   // a live stream's conversation with the host belongs to the control that opened it
   'live:capabilities': 'ignored', 'live:opened': 'ignored', 'live:closed': 'ignored', 'live:error': 'ignored',
+  // SPIKE: a meeting's own facts are the session's
+  'meeting:open': 'session', 'meeting:closed': 'session', 'meeting:task': 'session',
+  'meeting:participant': 'session',
   'query': 'own', 'doc': 'own', 'doc:active': 'own', 'run:aborted': 'own', 'ui:error': 'own',
   'agent:trace': 'ignored', 'host:resources': 'ignored',   // the dev pane folds these itself
   // session facts
@@ -300,12 +303,42 @@ export function reduce(state: AppState, ev: WorkflowEvent): AppState {
   }
   if (scope === 'run') {
     const doc = state.runDocId !== null ? state.documents.get(state.runDocId) : undefined;
-    if (!doc) return state; // straggler with no run — dropped
+    if (!doc) {
+      // SPIKE: with no run, an agent's events are a meeting's when one is on; otherwise a straggler, dropped.
+      const session = meetingAgents(state.session, ev);
+      return session === state.session ? state : { ...state, session };
+    }
     const next = docReduce(doc, ev);
     const out = next === doc ? state : withDoc(state, doc.id, next, {});
     return ev.type === 'complete' ? { ...out, runDocId: null } : out;
   }
   return state;
+}
+
+// ── SPIKE: a meeting's agents (2026-11-28; provisional, not for commit) ──
+
+const MEETING_AGENT_EVENTS: ReadonlySet<string> = new Set([
+  'agent:spawn', 'agent:produce', 'agent:tool_call', 'agent:tool_retry', 'agent:tool_result',
+  'agent:return', 'agent:recovered', 'agent:failed', 'agent:done',
+]);
+/** The task a meeting's agent was spawned for, from the key the meeting gives it; null for the agent that talks. */
+const meetingTaskOf = (key: string | undefined): number | null => {
+  const numbered = /^task-(\d+)$/.exec(key ?? '');
+  return numbered ? Number(numbered[1]) : null;
+};
+/** An agent a task was delegated to keeps a timeline, which the feed is drawn from. The agent that talks is
+ *  tracked by its numbers only: what it says is on the meeting's record as it is spoken. */
+function meetingAgents(s: SessionState, ev: WorkflowEvent): SessionState {
+  const meeting = s.meeting;
+  if (!meeting || !MEETING_AGENT_EVENTS.has(ev.type)) return s;
+  const roster = foldAgents(meeting.roster, ev as FoldableAgentEvent, {
+    spawn: (spawned) => {
+      const task = meetingTaskOf(spawned.key);
+      return { timeline: task !== null, taskIndex: task, taskDescription: task === null ? null : meeting.tasks[task]?.words ?? null };
+    },
+    ...PROBE,
+  });
+  return roster === meeting.roster ? s : { ...s, meeting: { ...meeting, roster } };
 }
 
 // ── session facts ────────────────────────────────────────────────
@@ -340,6 +373,16 @@ function sessionReduce(s: SessionState, ev: WorkflowEvent): SessionState {
 
     case 'lexicon:state':
       return { ...s, lexicon: ev.entries };
+
+    // SPIKE: a meeting's own facts
+    case 'meeting:open':
+      return { ...s, meeting: { roster: emptyRoster(), tasks: {}, doing: {} } };
+    case 'meeting:closed':
+      return { ...s, meeting: null };
+    case 'meeting:task':
+      return s.meeting ? { ...s, meeting: { ...s.meeting, tasks: { ...s.meeting.tasks, [ev.task]: { words: ev.words, state: ev.state } } } } : s;
+    case 'meeting:participant':
+      return s.meeting ? { ...s, meeting: { ...s.meeting, doing: { ...s.meeting.doing, [ev.participant]: ev.doing } } } : s;
 
     case 'participation:toggled':
       // Any change to the filter drops a standing toast: whatever it was complaining about, the user has

@@ -1,0 +1,10 @@
+[For you alone, never said aloud: a sub-agent you delegated to has come back.]
+
+What it was asked: <%= it.task %>
+
+
+What it found:
+<%= it.findings %>
+
+
+Tell the person what it found, the way you would say it in conversation. The conversation may have moved on, so start by saying in a few words what this is about, then give the answer in one to three short sentences, with every number, price and year said in words. Say only what is in what it found: if the answer is not there, say plainly that you could not find it, and add nothing of your own. Do not say that a task or a sub-agent has finished, and do not call a tool.

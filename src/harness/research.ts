@@ -212,6 +212,8 @@ function keepingReports(orchestrate: Orchestrator, output: Output<string>, tasks
       return final;
     },
     extendSpine: (userContent, assistantContent) => ctx.extendSpine(userContent, assistantContent),
+    fastForwardSpine: (agent) => ctx.fastForwardSpine(agent),
+    keep: (agent) => ctx.keep(agent),
     canFit: (tokens) => ctx.canFit(tokens),
   });
   return (ctx) => orchestrate(keeping(ctx));
@@ -225,6 +227,8 @@ function watchingTheSpine(orchestrate: Orchestrator): { orchestrate: Orchestrato
     get spine() { return ctx.spine; },
     spawn: (spec) => ctx.spawn(spec),
     waitFor: (agent) => ctx.waitFor(agent),
+    fastForwardSpine: (agent) => ctx.fastForwardSpine(agent),
+    keep: (agent) => ctx.keep(agent),
     canFit: (tokens) => ctx.canFit(tokens),
     *extendSpine(userContent, assistantContent) {
       const grew = yield* ctx.extendSpine(userContent, assistantContent);

@@ -19,6 +19,7 @@ import { createWebAbility } from "@lloyal-labs/web-ability";
 import { createDocumentsAbility } from "@lloyal-labs/documents-ability";
 import { config } from "./config.js";
 import { briefs } from "./harness/brief.js";
+import { meetings } from "./harness/meeting.js";   // SPIKE: a spoken turn through a pool (2026-11-28; provisional)
 import { openLibrary } from "./harness/library.js";
 import type { Command, WorkflowEvent } from "./protocol.js";
 import { HarnessExit } from "./protocol.js";
@@ -84,7 +85,9 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   const video = yield* useVideoCommands({ wire, config: runner.config, ...words });   // an attached video, composed from its frames and soundtrack
   // A live stream the view opens: the speech service speaks what it is asked to, and what the view's microphone
   // hears is said back as it is heard.
-  const live = yield* useLiveCommands({ wire, ...words, ...(process.env.LLOYAL_DEV ? { join: traceCall } : {}) });
+  // SPIKE: with LLOYAL_SPIKE_MEETING set, a stream the reader is heard on is a meeting; inert without it.
+  const join = process.env.LLOYAL_SPIKE_MEETING ? meetings({ run, session }) : process.env.LLOYAL_DEV ? traceCall : undefined;
+  const live = yield* useLiveCommands({ wire, ...words, ...(join ? { join } : {}) });
   const library = yield* openLibrary(() => runner.config().sources.outputDir, { events, registry, wire, run, abilities });
   const brief = briefs({ session, library, run, wire, config: runner.config, research });   // hand it another planner or writer here
   yield* wire.send({ type: "weights:done" });   // ready: the model is resident and the abilities are enabled
@@ -100,13 +103,18 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
     serveDefaults({ wire, run, abandon: brief.abortRun }));
 }
 
-/** In development, everything on a call's record goes to the log with how far behind its own sound it was said:
- *  the engine's clock now, against when the track started and where on it the fact ends. */
+/** In development, a call's record goes to the log: a track joining, ending or being hushed as it does, and what
+ *  was heard or spoken with how far behind its own sound it was said, the engine's clock now against when the
+ *  track started and where on it the fact ends. How far the view has played is left out: it comes as every piece
+ *  sounds. */
 function* traceCall(stream: LiveStream): Operation<void> {
   for (const fact of yield* each(stream.facts)) {
-    const track = stream.tracks.get(fact.track);
-    const behindMs = track ? Math.round(Date.now() - (track.startedAt + (fact.endSample / track.sampleRate) * 1000)) : null;
-    console.error(`[live] ${stream.address} ${fact.type} ${fact.track} ${fact.startSample}..${fact.endSample} behind=${behindMs}ms ${JSON.stringify(fact.text)}`);
+    if (fact.type === "track" || fact.type === "end" || fact.type === "hushed") console.error(`[live] ${stream.address} ${fact.type} ${fact.track}`);
+    else if (fact.type !== "played") {
+      const track = stream.tracks.get(fact.track);
+      const behindMs = track ? Math.round(Date.now() - (track.startedAt + (fact.endSample / track.sampleRate) * 1000)) : null;
+      console.error(`[live] ${stream.address} ${fact.type} ${fact.track} ${fact.startSample}..${fact.endSample} behind=${behindMs}ms ${JSON.stringify(fact.text)}`);
+    }
     yield* each.next();
   }
 }

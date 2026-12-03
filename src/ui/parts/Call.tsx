@@ -5,10 +5,13 @@
  * platform keeps for the view, so they agree without passing anything between them.
  */
 import { useEffect, useState, type CSSProperties, type ReactElement } from "react";
-import { useListening } from "@lloyal-labs/ui";
+import { useListening, useProjection } from "@lloyal-labs/ui";
 import type { Listening } from "@lloyal-labs/ui";
 import pcmWorkletUrl from "@lloyal-labs/ui/pcm-worklet?url&no-inline";
+import { selectMeeting } from "../select.js";
+import { useEndedTone } from "../call-tones.js";   // SPIKE
 import { color, font, radius } from "../theme.js";
+import { Meeting } from "./Meeting.js";   // SPIKE: the meeting, where the harness runs one
 
 /** The view's call. */
 export const useCall = (): Listening => useListening({ workletUrl: pcmWorkletUrl });
@@ -36,6 +39,8 @@ export function CallControl({ busy }: { busy: boolean }): ReactElement | null {
   const call = useCall();
   const calling = onCall(call);
   const elapsed = useElapsed(calling);
+  // SPIKE: a call that ends says so with a short tone, however it ended.
+  useEndedTone(calling);
   if (call.enabled === false) return null;
   if (calling) {
     return (
@@ -61,8 +66,10 @@ export function CallControl({ busy }: { busy: boolean }): ReactElement | null {
 /** What is being said on the call, newest last: a line still being said is dim until it is final. */
 export function CallCaptions(): ReactElement | null {
   const call = useCall();
+  const meeting = useProjection(selectMeeting) !== null;
   if (call.phase === "error") return <div style={{ ...S.captions, color: color.danger }} role="alert">{call.error}</div>;
   if (!onCall(call)) return null;
+  if (meeting) return <Meeting call={call} />;   // SPIKE
   return (
     <div style={S.captions} aria-live="polite">
       <span style={{ ...S.level, opacity: 0.25 + 0.75 * Math.min(1, call.level * 4) }} />

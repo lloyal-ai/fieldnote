@@ -24,6 +24,17 @@ const systemFiles = fs.readdirSync(DIR).filter((f) => f.endsWith(".system.eta"))
 const INPUTS: Record<string, Record<string, unknown>> = {
   "answer.system": {},
   "clarify": { questions: ["one?", "two?"] },
+  "meeting.system": { sources: [{ name: "web_research", useWhen: "the open web" }], tool: "delegate", cancel: "cancel", status: "check_status" },   // SPIKE: a spoken turn through a pool (2026-11-28; provisional)
+  "meeting.found": { task: "T", findings: "what came of it" },   // SPIKE
+  "meeting.task": { tool: "report" },   // SPIKE
+  "meeting.turn": { running: [{ n: 1, task: "T" }], said: "what the reader said", tool: "delegate", cancel: "cancel" },   // SPIKE
+  "meeting.greeting": {},   // SPIKE: what the agent is told as it picks up
+  "meeting.recovery": { budget: 120, tool: "report" },   // SPIKE: a sub-agent whose work is over hands in
+  "meeting.nudge-wind-up": { reason: "context", terminal: "report", words: 120 },   // SPIKE
+  "meeting.nudge-not-yours": { tool: "web_search", delegate: "delegate" },   // SPIKE
+  "meeting.nudge-note": { delegate: "delegate" },   // SPIKE
+  "meeting.nudge-your-task": { terminal: "report" },   // SPIKE
+  "meeting.nudge-look-first": { terminal: "report" },   // SPIKE
   "inquiry.system": { preamble: "the source's preamble", takesSources: true, writesTheAnswer: false, tool: "report" },
   "plan": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [{ name: "web", useWhen: "for the web", toc: null }], coverage: null },
   "plan-flat": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [], coverage: null },
@@ -44,6 +55,17 @@ test("every prompt renders from its declared input, and reads no key the input d
     assert.ok(input, `${file} has no declared input in this table`);
     assert.doesNotThrow(() => render(file, input, { onMissing: strict }), `${file} reads a key its input does not name`);
   }
+});
+
+// SPIKE: a correction to what a sub-agent is doing leaves that sub-agent on stale work unless it is ended, and the
+// agent that talks reads how at the turn itself, where it reads who is at work.
+test("a turn taken while sub-agents work says, once and by the tools' own names, that a stale one is ended before its task is handed over again", () => {
+  const out = render("meeting.turn", { running: [{ n: 1, task: "A" }, { n: 2, task: "B" }], said: "what was said", tool: "hand_over", cancel: "end_it" }, { onMissing: strict });
+  for (const n of [1, 2]) assert.ok(out.includes(`sub-agent ${n} is still at work`), `sub-agent ${n} is named as at work`);
+  assert.equal(out.split("`end_it`").length - 1, 1, "the tool that ends a sub-agent is named once, for all of them");
+  assert.equal(out.split("`hand_over`").length - 1, 1, "and the tool that hands a task over, once");
+  assert.ok(out.indexOf("`end_it`") < out.indexOf("`hand_over`"), "ending the stale one is said before handing the task over again");
+  assert.ok(out.endsWith("what was said"), "what the person said comes last, after every note");
 });
 
 test("at run time a missing input is reported and rendered empty — never the word undefined, never a lost run", () => {
