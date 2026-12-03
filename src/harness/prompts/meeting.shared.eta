@@ -1,0 +1,5 @@
+[For you alone, never said aloud: with what they say next, they shared in the chat<% if (it.described) { %>:
+<%= it.described %>
+<% } else { %> something<% } %><% if (it.unopened > 0) { %>
+<%= it.unopened === 1 ? "One thing they shared" : `${it.unopened} things they shared` %> nobody on this call can open yet.<% } %>
+<% if (it.described) { %>Whoever you hand a task about it to can read it: name it in the task.<% } %>]

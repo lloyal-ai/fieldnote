@@ -34,6 +34,7 @@ const INPUTS: Record<string, Record<string, unknown>> = {
   "meeting.nudge-not-yours": { tool: "web_search", delegate: "delegate" },   // SPIKE
   "meeting.nudge-note": { delegate: "delegate" },   // SPIKE
   "meeting.nudge-your-task": { terminal: "report" },   // SPIKE
+  "meeting.shared": { described: "Report — 12 pages", unopened: 1 },   // SPIKE: what the reader handed over in the chat
   "meeting.nudge-look-first": { terminal: "report" },   // SPIKE
   "inquiry.system": { preamble: "the source's preamble", takesSources: true, writesTheAnswer: false, tool: "report" },
   "plan": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [{ name: "web", useWhen: "for the web", toc: null }], coverage: null },
@@ -66,6 +67,17 @@ test("a turn taken while sub-agents work says, once and by the tools' own names,
   assert.equal(out.split("`hand_over`").length - 1, 1, "and the tool that hands a task over, once");
   assert.ok(out.indexOf("`end_it`") < out.indexOf("`hand_over`"), "ending the stale one is said before handing the task over again");
   assert.ok(out.endsWith("what was said"), "what the person said comes last, after every note");
+});
+
+// SPIKE: what the reader hands over in a call's chat is named to the agent that talks, so a task it hands on can name it.
+test("something handed over in a call is told to the agent as the source that reads it describes it, with how many things nothing can open", () => {
+  const both = render("meeting.shared", { described: "Report — 12 pages\nMinutes — 3 pages", unopened: 2 }, { onMissing: strict });
+  assert.ok(both.includes("Report — 12 pages\nMinutes — 3 pages"), "each readable thing, as its source describes it");
+  assert.ok(both.includes("2 things they shared nobody on this call can open yet"), "and how many cannot be opened");
+  assert.ok(both.includes("name it in the task"), "and that a task about it names it");
+  const none = render("meeting.shared", { described: "", unopened: 1 }, { onMissing: strict });
+  assert.ok(none.includes("One thing they shared nobody on this call can open yet"));
+  assert.ok(!none.includes("name it in the task"), "a task cannot be handed what nobody can open");
 });
 
 test("at run time a missing input is reported and rendered empty — never the word undefined, never a lost run", () => {

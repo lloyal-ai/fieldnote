@@ -23,6 +23,11 @@
  * sub-agent holds every enabled source's tools; while it waits on a search or a page the agent that talks is
  * stepped as usual, so the reader can go on talking. It ends on the pool's terminal tool, and what it found is
  * said in a turn of its own. One line a turn goes to `$LLOYAL_SPIKE_MEETING/meeting.log`.
+ *
+ * What the reader types in the call's chat is heard on their track as if they had said it, and is a turn the same
+ * way. What they hand over with it is made available to the pool's tools as it arrives, and the agent that talks is
+ * told what it was, so a task it hands on can name it: every source that reads such things is in the call from its
+ * start for that.
  */
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join as pathTo } from "node:path";
@@ -32,7 +37,9 @@ import type { Session } from "@lloyal-labs/sdk";
 import { Ctx, Events, FastForwardRefused, SpawnRefused, Store, Tool, agentPool, withSpine } from "@lloyal-labs/lloyal-agents";
 import type { Agent, JsonSchema, Orchestrator, PoolContext } from "@lloyal-labs/lloyal-agents";
 import type { LiveFact, LiveStream } from "@lloyal-labs/live";
-import { citedReport, participating, renderSpine, service, useWire } from "@lloyal-labs/rig";
+import { abilityToc, citedReport, participating, renderSpine, service, useWire } from "@lloyal-labs/rig";
+import type { Ability } from "@lloyal-labs/rig";
+import type { Attachment } from "@lloyal-labs/media";
 import type { Execution } from "@lloyal-labs/rig";
 import type { MeetingTaskState, WorkflowEvent } from "../protocol.js";
 import { meetingPolicy } from "./meeting-policy.js";
@@ -180,6 +187,25 @@ function* joins(stream: LiveStream, track: string): Operation<boolean> {
   return false;
 }
 
+/** Whether a source reads a root: what it says it can read changes when it is given that root. A source that
+ *  advertises nothing, or whose contents are its own, reads none. */
+const reads = (source: Ability, root: Attachment): boolean => {
+  const given = abilityToc(source, [root]);
+  return given !== null && given !== abilityToc(source, []);
+};
+
+/** What the agent that talks is told of what the reader handed over: each thing a source can read, as that source
+ *  describes it, and how many nothing here can open. */
+function sharedNote(sources: readonly Ability[], handed: readonly Attachment[]): string {
+  const described = sources.flatMap((source) => {
+    const readable = handed.filter((root) => reads(source, root));
+    const toc = readable.length > 0 ? abilityToc(source, readable) : null;
+    return toc ? [toc] : [];
+  });
+  const opened = handed.filter((root) => sources.some((source) => reads(source, root))).length;
+  return render("meeting.shared", { described: described.join("\n"), unopened: handed.length - opened });
+}
+
 /** What the app does on a live stream: a stream that carries the reader's voice is a meeting, from the moment
  *  it does and for as long as it is open. */
 export function meetings({ run, session }: { run: Execution; session: Session }): (stream: LiveStream) => Operation<void> {
@@ -210,7 +236,8 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
     if (known) record.set(task, { ...known, state, ended: state === "delegated" ? null : Date.now() });
     yield* tell({ type: "meeting:task", task, words, state });
   }
-  const sources = WITH_TOOLS ? yield* participating() : [];
+  // A call is handed files while it runs, so it takes every source that reads them, with none handed over yet.
+  const sources = WITH_TOOLS ? yield* participating([], [], { stagedLater: true }) : [];
   const report = citedReport.tool;
   /** The tasks delegated and not yet done, each by the number the agent that talks is told it by. */
   const delegated = new Map<number, { task: string; agent: Agent; began: number; cancelled: boolean }>();
@@ -390,11 +417,11 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
   yield* spawn(function* () {
     for (let next = yield* stream.facts.next(); !next.done; next = yield* stream.facts.next()) {
       const fact = next.value;
-      if (fact.type === "heard" && fact.text.trim()) {
+      if (fact.type === "heard" && (fact.text.trim() || (fact.attachments?.length ?? 0) > 0)) {
         // How sure the listener was that the turn had ended, and how long after its last word it said so: one it
         // was not sure of is said only after a longer quiet.
         const track = stream.tracks.get(fact.track);
-        trace("heard", { words: fact.text, ended: fact.ended ?? null, afterLastWordMs: track ? Math.round(Date.now() - (track.startedAt + (fact.endSample / track.sampleRate) * 1000)) : null });
+        trace("heard", { words: fact.text, ended: fact.ended ?? null, afterLastWordMs: track ? Math.round(Date.now() - (track.startedAt + (fact.endSample / track.sampleRate) * 1000)) : null, ...(fact.attachments ? { handed: fact.attachments.map((root) => root.digest) } : {}) });
         heardSince.push(fact);
         somethingHeard.add();
       } else if (fact.type === "hearing" && fact.text.trim()) bargeIn?.(Date.now());
@@ -558,7 +585,12 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
         // is still being done, so that it can stop a task the reader no longer wants.
         const pieces = heardSince.splice(0);
         const heard = pieces.map((piece) => piece.text.trim()).filter(Boolean).join(" ");
-        const said = [carried, heard].filter(Boolean).join(" ");
+        // What was handed over with it is the run's from now on, and the agent that talks is told what it was.
+        const handed = pieces.flatMap((piece) => piece.attachments ?? []);
+        if (handed.length > 0) pool.stage(handed);
+        const shared = handed.length > 0 ? sharedNote(sources, handed) : "";
+        const words = [carried, heard].filter(Boolean).join(" ");
+        const said = shared && words ? `${shared}\n\n${words}` : shared || words;
         const running = [...delegated].filter(([, task]) => !task.cancelled).map(([number, task]) => ({ n: number, task: task.task }));
         const dropped = yield* turn(pool, pieces[pieces.length - 1]!, running.length > 0 ? render("meeting.turn", { running, said, tool: DELEGATE, cancel: CANCEL }) : said, n);
         carried = dropped ? said : "";
