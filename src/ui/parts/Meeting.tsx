@@ -1,30 +1,53 @@
 /**
- * SPIKE (2026-11-28; provisional, not for commit): a meeting, with everything a person needs on screen.
+ * SPIKE (2026-12-03; provisional, not for commit): a call, taking the canvas the way a meeting client does.
  *
- * Who is in it and what each is doing, as tiles: the person, the agent they talk to, and each sub-agent at work,
- * which joins the call muted and leaves when it is done, with a short tone each way. Choosing a sub-agent opens its feed: the steps of its
- * work and what it found. Then a mute for the person, and what was said, by whom. The layout is a stand-in for the
- * meeting client: what is here is the information, drawn from what the harness and its agents already say.
+ * Who is on it: the person, with their camera; the agent they talk to; and each sub-agent at work, which joins
+ * muted and leaves when it is done, with a short tone each way. The agent is shown large with the others in a strip
+ * above it, or everyone alike in a gallery. The toolbar mutes the person, turns their camera on and off, opens the
+ * participants (with each sub-agent's work and what it found) or the chat (what was said, and a composer with this
+ * app's attachments) in a panel docked at the right, and ends the call. The parts are the meeting client's; this
+ * file says what this app puts in them.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactElement } from "react";
 import { useProjection, useSend } from "@lloyal-labs/ui";
 import type { Listening } from "@lloyal-labs/ui";
 import type { Command } from "../../protocol.js";
 import { selectMeeting, type MeetingAgent, type MeetingView } from "../select.js";
+import { AttachButton, AttachmentTray, admittedRoots, dropTarget, useAttachments } from "./attachments.js";
+import { FigureStrip } from "./Figures.js";
+import { QuestionField } from "./QuestionField.js";
 import { useJoinAndLeaveTones, useRingback } from "../call-tones.js";
-import { color, font, inquiryColor, radius } from "../theme.js";
+import { font, inquiryColor } from "../theme.js";
+import { clock, useElapsed } from "./Call.js";
+import {
+  BarButton, CallFrame, CameraIcon, ChatIcon, ChatMessage, LeaveButton, MicIcon, PeopleIcon, ShareIcon, SidePanel, Stage,
+  Toolbar, TopStrip, ViewSwitch, captionLines, panelStyle as P, useCamera,
+  type CaptionLine, type Participant, type StageView,
+} from "./meeting-client.js";
 
+/** Who each participant the stream names is, on screen. */
 const NAMES: Record<string, string> = { user: "You", agent: "Fieldnote" };
+const nameOf = (participant: string): string => NAMES[participant] ?? participant;
 const DOING: Record<MeetingView["agent"], string> = { joining: "Ringing", listening: "Listening", thinking: "Thinking", speaking: "Speaking" };
-const nameOf = (agent: MeetingAgent): string => `Sub-agent ${agent.task}`;
+const subAgentName = (agent: MeetingAgent): string => `Sub-agent ${agent.task}`;
 /** The sub-agents on the call: the ones still at work. */
 const atWork = (meeting: MeetingView): MeetingAgent[] => meeting.agents.filter((agent) => agent.live);
 
-/** The meeting in hand, or nothing when no meeting is on. */
-export function Meeting({ call }: { call: Listening }): ReactElement | null {
+/** What the panel docked at the right holds, when it is open: who is on the call (one sub-agent open, perhaps),
+ *  or the chat. */
+type Panel = { of: "people"; task: number | null } | { of: "chat" };
+
+/** The call, from its first moment to its last. */
+export function Meeting({ call }: { call: Listening }): ReactElement {
   const meeting = useProjection(selectMeeting);
-  /** The sub-agent whose feed is open, by its task. */
-  const [open, setOpen] = useState<number | null>(null);
+  const send = useSend<Command>();
+  const [view, setView] = useState<StageView>("speaker");
+  const [panel, setPanel] = useState<Panel | null>(null);
+  // The camera is on when a call starts, as on any call.
+  const [cameraOn, setCameraOn] = useState(true);
+  const camera = useCamera(cameraOn);
+  const elapsed = useElapsed(true);
+
   // The call rings until the agent has picked up, and nobody is heard while it does: the person's microphone is
   // let through at that moment, as it is on any call.
   const ringing = meeting?.ringing ?? false;
@@ -32,177 +55,254 @@ export function Meeting({ call }: { call: Listening }): ReactElement | null {
   useEffect(() => { mute(ringing); }, [ringing, mute]);
   useRingback(ringing);
   // A sub-agent joining the call or leaving it is heard, as on any call.
-  useJoinAndLeaveTones(meeting ? atWork(meeting).map((agent) => agent.task) : null);
-  if (!meeting) return null;
+  const working = meeting ? atWork(meeting) : [];
+  useJoinAndLeaveTones(meeting ? working.map((agent) => agent.task) : null);
+
   // What the person is saying now, before it is a turn: their caption still being heard.
   const saying = call.captions.filter((caption) => caption.participant === "user").at(-1);
-  const speaking = saying !== undefined && !saying.final && !call.muted;
-  const working = atWork(meeting);
-  const left = meeting.agents.filter((agent) => !agent.live);
-  const shown = meeting.agents.find((agent) => agent.task === open);
-  const toggle = (task: number): void => setOpen((was) => (was === task ? null : task));
+  const youSpeak = saying !== undefined && !saying.final && !call.muted;
+  // Until the harness says the call is a meeting, its agent is being called; a call that never becomes one is the
+  // person alone with their captions.
+  const withAgent = meeting !== null || call.phase === "starting";
+  const choose = (task: number): void => setPanel((was) => (was?.of === "people" && was.task === task ? null : { of: "people", task }));
+  const toggle = (of: Panel["of"]): void => setPanel((was) => (was?.of === of ? null : of === "people" ? { of, task: null } : { of }));
+
+  const participants: Participant[] = [
+    ...(withAgent ? [{
+      key: "agent", name: nameOf("agent"), avatar: <Mark />,
+      doing: meeting ? DOING[meeting.agent] : "Calling",
+      speaking: meeting?.agent === "speaking", busy: meeting === null || meeting.agent === "thinking" || ringing,
+    }] : []),
+    {
+      key: "user", name: nameOf("user"), avatar: <Initial letter="Y" tint={YOU} />,
+      video: cameraOn ? camera.stream : null, mirrored: true, speaking: youSpeak, muted: !ringing && call.muted,
+    },
+    ...working.map((agent): Participant => ({
+      key: `task-${agent.task}`, name: subAgentName(agent), avatar: <Initial letter="S" tint={inquiryColor(agent.task - 1)} />,
+      doing: agent.verb, muted: true, busy: true, onChoose: () => choose(agent.task), chosen: panel?.of === "people" && panel.task === agent.task,
+    })),
+  ];
+  const lines = captionLines(call.captions);
+  // Lines said while the chat is shut are counted on its button, as a meeting client counts unread messages.
+  const unread = useUnread(lines.length, panel?.of === "chat");
+  const status = ringing ? "Ringing…" : call.phase === "starting" || !meeting ? "Connecting…" : `On a call · ${clock(elapsed)}`;
+
   return (
-    <section style={S.meeting} aria-label="meeting">
-      <div style={S.tiles}>
-        <Tile name={NAMES.user!} doing={ringing ? "Calling" : call.muted ? "Muted" : speaking ? "Speaking" : "Listening"} lit={speaking} level={call.muted ? undefined : call.level} muted={!ringing && call.muted} />
-        <Tile name={NAMES.agent!} doing={DOING[meeting.agent]} lit={meeting.agent === "speaking"} busy={meeting.agent === "thinking" || ringing} />
-        {working.map((agent) => (
-          <Tile
-            key={agent.task} name={nameOf(agent)} doing={agent.verb} busy muted tint={inquiryColor(agent.task - 1)}
-            chosen={open === agent.task} onChoose={() => toggle(agent.task)}
-          />
-        ))}
+    <CallFrame
+      top={<TopStrip left={<>{(ringing || !meeting) && <span className="fn-lamp" style={P.lamp} />}{status}</>} right={<ViewSwitch view={view} onView={setView} />} />}
+      stage={
+        <Stage participants={participants} view={view} featured={withAgent ? "agent" : "user"} />
+      }
+      toolbar={
+        <Toolbar
+          own={<>
+            <BarButton
+              icon={<MicIcon off={!ringing && call.muted} size={18} />} label={!ringing && call.muted ? "Unmute" : "Mute"}
+              disabled={ringing} onPress={() => call.mute(!call.muted)}
+            />
+            <BarButton
+              icon={<CameraIcon off={!cameraOn || camera.stream === null} />} label={cameraOn ? "Stop Video" : "Start Video"}
+              disabled={camera.refused !== null && cameraOn} title={camera.refused ?? undefined} onPress={() => setCameraOn((on) => !on)}
+            />
+          </>}
+          call={<>
+            <BarButton icon={<PeopleIcon />} label="Participants" badge={participants.length} on={panel?.of === "people"} onPress={() => toggle("people")} />
+            <BarButton icon={<ChatIcon />} label="Chat" badge={unread} on={panel?.of === "chat"} onPress={() => toggle("chat")} />
+            <BarButton icon={<ShareIcon />} label="Share Screen" disabled title="Sharing your screen comes next" />
+          </>}
+          leave={<LeaveButton label={`End · ${clock(elapsed)}`} title="End the call" onPress={call.stop} />}
+        />
+      }
+      panel={panel?.of === "people" ? (
+        <SidePanel title="Participants" onClose={() => setPanel(null)}>
+          <People meeting={meeting} call={call} withAgent={withAgent} open={panel.task} onOpen={choose} onStop={(id) => send({ type: "cancel_agent", agentId: id })} />
+        </SidePanel>
+      ) : panel?.of === "chat" ? (
+        <SidePanel title="Meeting chat" onClose={() => setPanel(null)} footer={<ChatComposer call={call} />}>
+          <Chat lines={lines} />
+        </SidePanel>
+      ) : undefined}
+    />
+  );
+}
+
+/** Who is on the call, and who has left it: the person, the agent, and each sub-agent with what it is doing. One
+ *  that is chosen opens to show its task, each step of its work and what it found; one at work can be stopped. */
+function People({ meeting, call, withAgent, open, onOpen, onStop }: {
+  meeting: MeetingView | null;
+  call: Listening;
+  withAgent: boolean;
+  open: number | null;
+  onOpen: (task: number) => void;
+  onStop: (agentId: number) => void;
+}): ReactElement {
+  const working = meeting ? atWork(meeting) : [];
+  const left = meeting ? meeting.agents.filter((agent) => !agent.live) : [];
+  return (
+    <>
+      <div style={P.row}>
+        <div style={P.rowHead}>
+          <span style={{ ...P.avatar(22), background: YOU }}><Letter letter="Y" size={11} /></span>
+          <span style={P.name}>{nameOf("user")}</span>
+          <span style={P.quiet}>{call.muted ? "muted" : "on the call"}</span>
+        </div>
       </div>
-      <div style={S.bar}>
-        <button type="button" style={{ ...S.control, ...(!ringing && call.muted ? S.controlOn : null), ...(ringing ? S.controlOff : null) }} aria-pressed={!ringing && call.muted} disabled={ringing} onClick={() => call.mute(!call.muted)}>
-          <Mic off={!ringing && call.muted} /> {!ringing && call.muted ? "Unmute" : "Mute"}
-        </button>
-      </div>
-      {shown && <Feed agent={shown} />}
-      {left.length > 0 && (
-        <div style={S.block}>
-          <h3 style={S.heading}>Left the call</h3>
-          <div style={S.leftList}>
-            {left.map((agent) => (
-              <button key={agent.task} type="button" style={{ ...S.leftChip, ...(open === agent.task ? S.chosen : null) }} onClick={() => toggle(agent.task)}>
-                <b style={{ color: inquiryColor(agent.task - 1) }}>{nameOf(agent)}</b> {agent.verb}
-              </button>
-            ))}
+      {withAgent && (
+        <div style={P.row}>
+          <div style={P.rowHead}>
+            <span style={{ ...P.avatar(22), background: ACCENT }}><Mark size={10} /></span>
+            <span style={P.name}>{nameOf("agent")}</span>
+            <span style={P.quiet}>{meeting ? DOING[meeting.agent].toLowerCase() : "calling"}</span>
           </div>
         </div>
       )}
-      <Said captions={call.captions} waiting={ringing ? "Ringing…" : "Listening…"} />
-    </section>
+      {working.map((agent) => <AgentRow key={agent.task} agent={agent} open={open === agent.task} onOpen={onOpen} onStop={onStop} />)}
+      {left.length > 0 && <h3 style={P.heading}>Left the call</h3>}
+      {left.map((agent) => <AgentRow key={agent.task} agent={agent} open={open === agent.task} onOpen={onOpen} onStop={onStop} />)}
+    </>
   );
 }
 
-/** A microphone, struck through when it is off. */
-function Mic({ off }: { off: boolean }): ReactElement {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-      <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" />
-      <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2" />
-      {off && <path d="M2 2l12 12" />}
-    </svg>
-  );
-}
-
-/** One participant: its name, what it is doing now, a ring while it speaks, and a struck microphone when it is
- *  not heard. A tile that can be chosen opens what stands behind it. */
-function Tile({ name, doing, lit = false, busy = false, muted = false, chosen = false, level, tint, onChoose }: {
-  name: string; doing: string; lit?: boolean; busy?: boolean; muted?: boolean; chosen?: boolean; level?: number; tint?: string; onChoose?: () => void;
+/** A sub-agent in the panel: its name, where it stands, and, opened, its task, its steps and what it found. */
+function AgentRow({ agent, open, onOpen, onStop }: {
+  agent: MeetingAgent;
+  open: boolean;
+  onOpen: (task: number) => void;
+  onStop: (agentId: number) => void;
 }): ReactElement {
   return (
-    <div
-      style={{ ...S.tile, ...(lit ? S.lit : null), ...(chosen ? S.chosen : null), ...(onChoose ? S.choosable : null) }}
-      {...(onChoose ? { role: "button", tabIndex: 0, title: "Show what it is doing", onClick: onChoose, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") onChoose(); } } : {})}
-    >
-      <span style={{ ...S.avatar, background: tint ?? color.ink }}>{name.slice(0, 1)}</span>
-      <span style={S.who}>{name}{muted && <span style={S.mutedMark} title="muted"><Mic off /></span>}</span>
-      <span style={S.doing}>
-        {busy && <span className="fn-lamp" style={S.lamp} />}
-        {level !== undefined && <span style={{ ...S.lamp, opacity: 0.25 + 0.75 * Math.min(1, level * 4) }} />}
-        {doing}
-      </span>
-    </div>
-  );
-}
-
-/** A sub-agent's feed: what it was asked, each step of its work, where it stands and what it found. While it
- *  works it can be stopped from here, as an inquiry can. */
-function Feed({ agent }: { agent: MeetingAgent }): ReactElement {
-  const send = useSend<Command>();
-  return (
-    <div style={{ ...S.row, ...(agent.live ? null : S.settled) }}>
-      <div style={S.rowHead}>
-        {agent.live && <span className="fn-lamp" style={S.lamp} />}
-        <span style={{ ...S.agent, color: inquiryColor(agent.task - 1) }}>{nameOf(agent)}</span>
-        <span style={S.task}>{agent.words}</span>
-        <span style={{ ...S.state, ...(agent.state === "failed" ? S.failed : null) }}>{agent.verb}</span>
+    <div style={{ ...P.row, ...(agent.live ? null : SETTLED) }}>
+      <div style={{ ...P.rowHead, cursor: "pointer" }} role="button" tabIndex={0} onClick={() => onOpen(agent.task)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onOpen(agent.task); }}>
+        <span style={{ ...P.avatar(22), background: inquiryColor(agent.task - 1) }}><Letter letter="S" size={11} /></span>
+        <span style={P.name}>{subAgentName(agent)}</span>
+        {agent.live && <span className="fn-lamp" style={P.lamp} />}
+        <span style={P.quiet}>{agent.verb}</span>
+        <span style={{ flex: 1 }} />
         {agent.live && agent.id !== null && (
-          <button type="button" style={S.stop} title="Stop this sub-agent" onClick={() => send({ type: "cancel_agent", agentId: agent.id! })}>
-            <i style={S.stopGlyph} />
-          </button>
+          <button type="button" style={P.button} title="Stop this sub-agent" onClick={(e) => { e.stopPropagation(); onStop(agent.id!); }}>Stop</button>
         )}
       </div>
-      {agent.steps.length > 0
-        ? <ol style={S.steps}>{agent.steps.map((step, i) => <li key={i} style={S.step}>{step}</li>)}</ol>
-        : <p style={S.quiet}>Nothing looked up yet.</p>}
-      {agent.found !== null && <p style={S.found}>{agent.found}</p>}
+      {open && (
+        <>
+          <p style={P.text}>{agent.words}</p>
+          {agent.steps.length > 0
+            ? <ol style={STEPS}>{agent.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
+            : <p style={P.quiet}>Nothing looked up yet.</p>}
+          {agent.found !== null && <p style={{ ...P.text, ...FOUND }}>{agent.found}</p>}
+        </>
+      )}
     </div>
   );
 }
 
-/** What was said on the call, by whom, newest last: what is still being said is dim until it stands. Follows the
- *  tail. */
-function Said({ captions, waiting }: { captions: Listening["captions"]; waiting: string }): ReactElement {
-  const pane = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = pane.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [captions]);
+/** The call's chat: what was said on it, typed or aloud, one message for each stretch one participant said, by whom
+ *  and when, with what they handed over, newest last; it follows the end. */
+function Chat({ lines }: { lines: readonly CaptionLine[] }): ReactElement {
+  const end = useRef<HTMLDivElement>(null);
+  const at = useFirstSeen(lines.map((line) => line.id));
+  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [lines]);
   return (
-    <div ref={pane} style={S.said} aria-live="polite">
-      {captions.length === 0 && <p style={S.quiet}>{waiting}</p>}
-      {captions.map((caption) => (
-        <p key={caption.id} style={{ ...S.line, ...(caption.final ? null : S.quiet) }}><b style={S.speaker}>{NAMES[caption.participant] ?? caption.participant}</b>{caption.text}</p>
+    <>
+      {lines.length === 0 && <p style={P.quiet}>Nothing has been said yet.</p>}
+      {lines.map((line) => (
+        <ChatMessage key={line.id} who={nameOf(line.participant)} at={at(line.id)} saying={!line.final}>
+          {line.text && <span>{line.text}</span>}
+          {line.attachments && <FigureStrip digests={line.attachments.map((root) => root.digest)} />}
+        </ChatMessage>
       ))}
+      <div ref={end} />
+    </>
+  );
+}
+
+/** Writing into the call's chat: the field and this app's attachments, by the same paths the composer takes a file.
+ *  What is sent is heard on the call as if it had been said, with what was attached. A refused attachment is not
+ *  dropped from the message: it is removed, or attached again, before sending. */
+function ChatComposer({ call }: { call: Listening }): ReactElement {
+  const [draft, setDraft] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
+  const attachments = useAttachments();
+  const roots = admittedRoots(attachments.items);
+  const ready = !attachments.uploading && (draft.trim() !== "" || roots.length > 0);
+  const send = (): void => {
+    if (!ready) return;
+    if (attachments.items.some((a) => a.status === "failed")) {
+      attachments.fail("Remove the attachment that was refused, or attach it again.");
+      return;
+    }
+    call.write(draft.trim(), roots);
+    setDraft("");
+    attachments.clear();
+    field.current?.focus();
+  };
+  return (
+    <div style={{ ...CHAT.composer, ...(attachments.dragging ? dropTarget : null) }} {...attachments.dropZone}>
+      <AttachmentTray attachments={attachments} />
+      <div style={CHAT.row}>
+        <AttachButton attachments={attachments} />
+        <QuestionField
+          ref={field} value={draft} style={CHAT.field}
+          onChange={(e) => setDraft(e.target.value)} onPaste={attachments.onPaste}
+          onSend={send}
+          placeholder={attachments.uploading ? "Attaching… write meanwhile" : "Type a message…"}
+        />
+        <button type="button" style={{ ...CHAT.send, ...(ready ? null : CHAT.off) }} disabled={!ready} onClick={send} title="Send" aria-label="Send">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 19V5" /><path d="M5 12l7-7 7 7" />
+          </svg>
+        </button>
+      </div>
     </div>
   );
 }
 
-const S: Record<string, CSSProperties> = {
-  meeting: {
-    display: "flex", flexDirection: "column", gap: 14, margin: "-24px 26px 28px", padding: 16,
-    background: color.card, border: `1px solid ${color.line}`, borderRadius: radius.card, font: `13px/1.5 ${font.ui}`, color: color.ink,
+/** How many lines there are that were said while the chat was shut: none while it is open. */
+function useUnread(count: number, open: boolean): number {
+  const [seen, setSeen] = useState(count);
+  useEffect(() => { if (open) setSeen(count); }, [open, count]);
+  return open ? 0 : Math.max(0, count - seen);
+}
+
+/** When each of these was first seen here, as a clock reads it. */
+function useFirstSeen(ids: readonly string[]): (id: string) => string {
+  const seen = useRef(new Map<string, number>());
+  for (const id of ids) if (!seen.current.has(id)) seen.current.set(id, Date.now());
+  return (id) => new Date(seen.current.get(id) ?? Date.now()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** This app's mark, as the agent's picture: the wordmark's notation on the theme's accent. */
+function Mark({ size = 26 }: { size?: number }): ReactElement {
+  return (
+    <span style={{ ...P.avatar(size * 2.8), background: ACCENT, color: ON_TINT, font: `italic 400 ${size}px/1 ${font.math}` }}>
+      <span style={{ whiteSpace: "nowrap" }}>f<span style={{ fontStyle: "normal" }}>(</span>n<span style={{ fontStyle: "normal" }}>)</span></span>
+    </span>
+  );
+}
+
+/** A participant's initial on a disc of its colour. */
+function Initial({ letter, tint }: { letter: string; tint: string }): ReactElement {
+  return <span style={{ ...P.avatar(72), background: tint }}><Letter letter={letter} size={30} /></span>;
+}
+function Letter({ letter, size }: { letter: string; size: number }): ReactElement {
+  return <span style={{ color: ON_TINT, font: `600 ${size}px/1 ${font.ui}` }}>{letter}</span>;
+}
+
+/** The theme's colours this app's own pictures are drawn in: the accent, a disc for the person, and the light text
+ *  on both. */
+const ACCENT = "var(--harness-accent)";
+const YOU = "color-mix(in srgb, var(--harness-bg) 24%, var(--harness-fg))";
+const ON_TINT = "var(--harness-bg)";
+const SETTLED: CSSProperties = { opacity: 0.7 };
+const STEPS: CSSProperties = { margin: "2px 0 0", padding: "0 0 0 18px", fontSize: 12, opacity: 0.8 };
+const FOUND: CSSProperties = { maxHeight: 160, overflowY: "auto", fontSize: 12.5 };
+/** The chat's composer, in the page's colours as the panel is. */
+const CHAT: Record<string, CSSProperties> = {
+  composer: { display: "flex", flexDirection: "column", gap: 8 },
+  row: { display: "flex", alignItems: "flex-end", gap: 6 },
+  field: { flex: 1, minWidth: 0, font: "inherit", fontSize: 14, color: "var(--harness-fg)" },
+  send: {
+    width: 30, height: 30, borderRadius: 8, border: 0, flex: "none", display: "grid", placeItems: "center",
+    background: "var(--harness-accent)", color: "var(--harness-bg)", cursor: "pointer",
   },
-  tiles: { display: "flex", flexWrap: "wrap", gap: 10 },
-  tile: {
-    display: "grid", gridTemplateColumns: "auto 1fr", columnGap: 10, alignItems: "center", flex: "1 1 180px", minWidth: 0,
-    padding: "10px 12px", background: color.card2, border: `2px solid ${color.line}`, borderRadius: radius.card,
-  },
-  lit: { borderColor: color.ember },
-  chosen: { borderColor: color.ink },
-  choosable: { cursor: "pointer" },
-  mutedMark: { marginLeft: 6, color: color.dim, verticalAlign: "-2px", display: "inline-block" },
-  bar: { display: "flex", gap: 8 },
-  control: {
-    display: "inline-flex", alignItems: "center", gap: 6, font: `600 12.5px ${font.ui}`, background: color.card, color: color.ink,
-    border: `1px solid ${color.line}`, borderRadius: radius.control, padding: "6px 12px", cursor: "pointer",
-  },
-  controlOn: { background: color.ink, color: color.ground, borderColor: color.ink },
-  controlOff: { opacity: 0.45, cursor: "default" },
-  leftList: { display: "flex", flexWrap: "wrap", gap: 6 },
-  leftChip: {
-    font: `12px ${font.ui}`, color: color.dim, background: color.card2, border: `2px solid ${color.line}`,
-    borderRadius: radius.pill, padding: "3px 10px", cursor: "pointer",
-  },
-  avatar: {
-    gridRow: "1 / span 2", width: 34, height: 34, borderRadius: "50%", display: "grid", placeItems: "center",
-    color: color.ground, font: `700 14px ${font.ui}`,
-  },
-  who: { fontWeight: 700, letterSpacing: "-.01em" },
-  doing: { display: "flex", alignItems: "center", gap: 6, color: color.dim, fontSize: 12, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  lamp: { width: 7, height: 7, borderRadius: "50%", background: color.ember, flex: "none" },
-  block: { display: "flex", flexDirection: "column", gap: 6 },
-  heading: { margin: 0, font: `600 11px ${font.ui}`, letterSpacing: ".06em", textTransform: "uppercase", color: color.dim },
-  row: { padding: "9px 12px", background: color.card2, border: `1px solid ${color.line}`, borderRadius: radius.card },
-  settled: { opacity: 0.7 },
-  rowHead: { display: "flex", alignItems: "center", gap: 9 },
-  agent: { fontWeight: 700, flex: "none" },
-  task: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  state: { color: color.dim, fontSize: 12, flex: "none", maxWidth: "45%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  failed: { color: color.danger },
-  stop: {
-    width: 22, height: 22, borderRadius: 7, border: `1px solid ${color.line}`, background: color.card,
-    display: "grid", placeItems: "center", cursor: "pointer", flex: "none",
-  },
-  stopGlyph: { width: 8, height: 8, background: color.dim, borderRadius: 2, display: "block" },
-  steps: { margin: "6px 0 0", padding: "0 0 0 18px", color: color.dim, fontSize: 12 },
-  step: { margin: 0 },
-  found: { margin: "8px 0 0", whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 132, overflowY: "auto" },
-  said: { maxHeight: 180, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4, fontSize: 14 },
-  line: { margin: 0 },
-  speaker: { marginRight: 8 },
-  quiet: { color: color.dim, margin: 0 },
+  off: { opacity: 0.45, cursor: "default" },
 };

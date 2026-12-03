@@ -16,7 +16,8 @@ import { representationUrl } from "@lloyal-labs/media";
 import { APP } from "../presentation.js";
 import { DeleteMe } from "./DeleteMe.js";
 import { SettingsDialog } from "./SettingsDialog.js";
-import { CallCaptions, CallControl, onCall, useCall } from "./Call.js";
+import { CallControl, CallError, onCall, useCall } from "./Call.js";
+import { Meeting } from "./Meeting.js";   // SPIKE: a call takes the canvas
 
 /** The mark, the name, a new brief, settings, and the control that puts the panel away.
  *  Collapsed, the name and the library go and the rail keeps the mark and the
@@ -253,6 +254,9 @@ export function Shell({ children, dock, library }: {
   // canvas div persists across moment swaps — so reset to the top when the
   // canvas turns over to a fresh title.
   const canvasRef = useRef<HTMLDivElement>(null);
+  // A call takes the canvas while it is on. The brief stays where it was beneath it, scroll and all, for after.
+  const call = useCall();
+  const calling = onCall(call);
   const title = useProjection(selectTitle);
   const moment = useProjection(selectMoment);
   useEffect(() => {
@@ -275,12 +279,13 @@ export function Shell({ children, dock, library }: {
       <div style={S.main}>
         <AvailabilityBanner />
         <Notice />
-        <div ref={canvasRef} style={S.canvas}>
+        <div ref={canvasRef} style={{ ...S.canvas, ...(calling ? S.away : null) }}>
           <RunBar />
-          <CallCaptions />
+          <CallError />
           {children}
         </div>
-        <div style={S.dock}>{dock}</div>
+        <div style={{ ...S.dock, ...(calling ? S.away : null) }}>{dock}</div>
+        {calling && <Meeting call={call} />}
       </div>
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </div>
@@ -485,6 +490,8 @@ const S: Record<string, CSSProperties> = {
   },
   canvas: { flex: 1, overflowY: "auto", padding: "0 0 34px", position: "relative" },
   dock: { padding: "12px 26px 18px", borderTop: `1px solid ${color.line}`, flex: "none" },
+  /** Out of the way while a call has the canvas, and kept as it was. */
+  away: { display: "none" },
 };
 
 export const doc: CSSProperties = {

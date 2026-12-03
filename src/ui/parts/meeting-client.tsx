@@ -1,0 +1,445 @@
+/**
+ * SPIKE (2026-12-03; provisional, not for commit): the parts of a meeting client, drawn the way people know one.
+ * Tiles on a stage, a ring on whoever is speaking, a toolbar along the bottom, and a panel docked at the side for
+ * the participants or the chat, in a speaker view or a gallery.
+ *
+ * They know nothing of the app that uses them: who is on the call, what each is doing and what each control does
+ * are handed in. They hold no colour of their own either. Every colour is the harness's theme, read from the
+ * `--harness-*` register the platform's other parts read, or mixed from it, so they wear whatever theme the
+ * harness sets. The stage is the theme's foreground, which gives a light theme the dark call meeting clients have;
+ * a panel at the side is the theme's page, as a meeting client's panels follow its app.
+ */
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import type { Caption } from "@lloyal-labs/ui";
+
+/** The theme, as the call reads it: the register, and what is mixed from it. Where a harness sets no register the
+ *  system's own colours stand in. */
+const FG = "var(--harness-fg, CanvasText)";
+const BG = "var(--harness-bg, Canvas)";
+const ACCENT = "var(--harness-accent, AccentColor)";
+const MUTED = "var(--harness-muted, GrayText)";
+const RULE = "var(--harness-rule, GrayText)";
+const GROUND = "var(--harness-ground, Canvas)";
+const FONT = "var(--harness-font, system-ui, sans-serif)";
+const mix = (a: string, share: number, b: string): string => `color-mix(in srgb, ${a} ${share}%, ${b})`;
+const THEME = {
+  stage: FG,
+  tile: mix(FG, 86, BG),
+  raised: mix(FG, 78, BG),
+  bar: mix(FG, 93, BG),
+  text: BG,
+  dim: mix(BG, 62, FG),
+  label: mix(FG, 72, "transparent"),
+  ring: ACCENT,
+  glow: mix(ACCENT, 45, "transparent"),
+} as const;
+
+// ── What the parts are handed ─────────────────────────────────────────────────
+
+/** A participant as a tile shows it. */
+export interface Participant {
+  /** Unique on the call. */
+  key: string;
+  name: string;
+  /** What it is doing now, in a few words, after its name; nothing when that goes without saying. */
+  doing?: string;
+  /** What stands in for its video: a picture, initials, a mark. */
+  avatar: ReactNode;
+  /** Its live video, shown in place of the avatar. */
+  video?: MediaStream | null;
+  /** A self-view is shown as a mirror is. */
+  mirrored?: boolean;
+  speaking?: boolean;
+  muted?: boolean;
+  /** Something is under way for it: a lamp beside what it is doing. */
+  busy?: boolean;
+  /** Choosing its tile opens what stands behind it. */
+  onChoose?: () => void;
+  chosen?: boolean;
+}
+
+/** One stretch of the call's captions: what one participant said before anyone else spoke, and what they handed
+ *  over while they did. */
+export interface CaptionLine {
+  id: string;
+  participant: string;
+  text: string;
+  final: boolean;
+  attachments?: Caption["attachments"];
+}
+
+/** The two ways a stage is laid out: one participant large with the others in a strip above, or everyone alike. */
+export type StageView = "speaker" | "gallery";
+
+// ── Pure derivations ──────────────────────────────────────────────────────────
+
+/** The call's captions as lines: what one participant says before another speaks is one line, however many
+ *  pieces it was captioned in, with everything they handed over meanwhile. A line stands once its last piece does.
+ *  A piece with no words and nothing handed over adds nothing. */
+export function captionLines(captions: readonly CaptionLine[]): CaptionLine[] {
+  const lines: CaptionLine[] = [];
+  for (const caption of captions) {
+    const text = caption.text.trim();
+    const handed = caption.attachments ?? [];
+    if (!text && handed.length === 0) continue;
+    const last = lines[lines.length - 1];
+    if (last && last.participant === caption.participant) {
+      const attachments = [...(last.attachments ?? []), ...handed];
+      lines[lines.length - 1] = {
+        ...last, text: [last.text, text].filter(Boolean).join(" "), final: caption.final,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      };
+    } else {
+      lines.push({ id: caption.id, participant: caption.participant, text, final: caption.final, ...(handed.length > 0 ? { attachments: handed } : {}) });
+    }
+  }
+  return lines;
+}
+
+/** How a gallery of `count` tiles is laid out: as square as it can be, wider than tall. */
+export function galleryOf(count: number): { columns: number; rows: number } {
+  const columns = Math.max(1, Math.ceil(Math.sqrt(count)));
+  return { columns, rows: Math.max(1, Math.ceil(count / columns)) };
+}
+
+// ── The camera ────────────────────────────────────────────────────────────────
+
+/** The person's camera while `on` holds: its stream once it is open, and why not when it cannot be. Let go when
+ *  `on` stops holding or the view goes. */
+export function useCamera(on: boolean): { stream: MediaStream | null; refused: string | null } {
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  useEffect(() => {
+    if (!on) return undefined;
+    let held: MediaStream | null = null;
+    let gone = false;
+    const devices = (globalThis as { navigator?: Navigator }).navigator?.mediaDevices;
+    if (!devices?.getUserMedia) {
+      setRefused("This view has no camera.");
+      return undefined;
+    }
+    setRefused(null);
+    devices.getUserMedia({ video: true, audio: false }).then(
+      (opened) => {
+        if (gone) { for (const track of opened.getTracks()) track.stop(); return; }
+        held = opened;
+        setStream(opened);
+      },
+      (error: unknown) => {
+        if (!gone) setRefused(error instanceof Error && error.name === "NotAllowedError" ? "The camera is not allowed for this app." : "The camera could not be opened.");
+      },
+    );
+    return () => {
+      gone = true;
+      for (const track of held?.getTracks() ?? []) track.stop();
+      setStream(null);
+    };
+  }, [on]);
+  return { stream, refused };
+}
+
+// ── The parts ─────────────────────────────────────────────────────────────────
+
+/** A live video, as a tile shows it: filling the tile, mirrored for a self-view. */
+function Video({ stream, mirrored }: { stream: MediaStream; mirrored: boolean }): ReactElement {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.srcObject = stream;
+  }, [stream]);
+  return <video ref={ref} autoPlay muted playsInline style={{ ...S.video, ...(mirrored ? S.mirrored : null) }} />;
+}
+
+/** A microphone, struck through when it is off. */
+export function MicIcon({ off = false, size = 16 }: { off?: boolean; size?: number }): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+      <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" />
+      <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2" />
+      {off && <path d="M2 2l12 12" />}
+    </svg>
+  );
+}
+
+/** A camera, struck through when it is off. */
+export function CameraIcon({ off = false, size = 18 }: { off?: boolean; size?: number }): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="1.5" y="4.5" width="10.5" height="9" rx="2" />
+      <path d="M12 8l4.5-2.5v7L12 10" />
+      {off && <path d="M2 2l14 14" />}
+    </svg>
+  );
+}
+
+/** A speech bubble, for the chat. */
+export function ChatIcon({ size = 18 }: { size?: number }): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.5 3.5h13v8.5H8l-3.5 3v-3h-2z" />
+    </svg>
+  );
+}
+
+/** People, for the participants. */
+export function PeopleIcon({ size = 18 }: { size?: number }): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+      <circle cx="6.5" cy="6" r="2.6" />
+      <path d="M1.8 15c.6-2.6 2.4-4 4.7-4s4.1 1.4 4.7 4" />
+      <circle cx="12.5" cy="6.5" r="2.1" />
+      <path d="M12 11c1.9 0 3.4 1.2 4 3.4" />
+    </svg>
+  );
+}
+
+/** A screen with an arrow up out of it, for sharing one. */
+export function ShareIcon({ size = 18 }: { size?: number }): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="1.5" y="3" width="15" height="10.5" rx="1.8" />
+      <path d="M9 10.5v-5M6.8 7.6L9 5.4l2.2 2.2M6 16h6" />
+    </svg>
+  );
+}
+
+/** One participant: its video or its avatar, its name with a struck microphone when it is not heard, what it is
+ *  doing, and a ring while it speaks. The ring's colour is always set whole, so a ring that goes out goes out. */
+export function Tile({ participant: p, size = "full" }: { participant: Participant; size?: "full" | "strip" }): ReactElement {
+  const choosable = p.onChoose !== undefined;
+  const ring = p.speaking ? THEME.ring : p.chosen ? THEME.text : "transparent";
+  return (
+    <div
+      style={{ ...S.tile, outlineColor: ring, ...(p.speaking ? S.speaking : null), ...(choosable ? S.choosable : null) }}
+      {...(choosable ? { role: "button", tabIndex: 0, title: `Show what ${p.name} is doing`, onClick: p.onChoose, onKeyDown: (e: KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") p.onChoose?.(); } } : {})}
+    >
+      {p.video ? <Video stream={p.video} mirrored={p.mirrored ?? false} /> : <div style={{ ...S.avatarBox, ...(size === "strip" ? S.avatarSmall : null) }}>{p.avatar}</div>}
+      <div style={{ ...S.nameTag, ...(size === "strip" ? S.nameTagSmall : null) }}>
+        {p.muted && <span style={S.struck}><MicIcon off size={size === "strip" ? 11 : 13} /></span>}
+        <span style={S.name}>{p.name}</span>
+        {p.doing && <span style={S.doing}>{p.busy && <span className="fn-lamp" style={S.lamp} />}{p.doing}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** The participants on a stage: in a speaker view, the one named `featured` large and the rest in a strip above;
+ *  in a gallery, everyone alike, as square a grid as fits. */
+export function Stage({ participants, view, featured }: {
+  participants: readonly Participant[];
+  view: StageView;
+  featured?: string;
+}): ReactElement {
+  const main = view === "speaker" ? participants.find((p) => p.key === featured) ?? participants[0] : undefined;
+  const strip = main ? participants.filter((p) => p !== main) : [];
+  const { columns, rows } = galleryOf(participants.length);
+  return (
+    <div style={S.stage}>
+      {main ? (
+        <>
+          {strip.length > 0 && (
+            <div style={S.strip}>
+              {strip.map((p) => <div key={p.key} style={S.stripCell}><Tile participant={p} size="strip" /></div>)}
+            </div>
+          )}
+          <div style={S.fit}>
+            <div style={S.featured}><Tile participant={main} /></div>
+          </div>
+        </>
+      ) : (
+        <div style={S.fit}>
+          <div style={{ ...S.gallery, gridTemplateColumns: `repeat(${columns}, ${cellWidth(columns, rows)})` }}>
+            {participants.map((p) => <Tile key={p.key} participant={p} />)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** How wide a gallery's tile is: as wide as its column allows, and no taller than its row allows. */
+const cellWidth = (columns: number, rows: number): string =>
+  `min(calc((100cqw - ${(columns - 1) * GAP}px) / ${columns}), calc((100cqh - ${(rows - 1) * GAP}px) / ${rows} * 16 / 9))`;
+const GAP = 10;
+
+/** One message in a chat: who, when, and what, dim while it is still being said. */
+export function ChatMessage({ who, at, saying = false, children }: { who: string; at: string; saying?: boolean; children: ReactNode }): ReactElement {
+  return (
+    <div style={S.message}>
+      <div style={S.messageHead}><b style={S.messageWho}>{who}</b><span style={S.messageAt}>{at}</span></div>
+      <div style={{ ...S.messageBody, ...(saying ? S.messageSaying : null) }}>{children}</div>
+    </div>
+  );
+}
+
+/** A control on the toolbar: an icon over its label, lit while `on`, and dimmed when it cannot be used. */
+export function BarButton({ icon, label, onPress, on = false, disabled = false, title, badge }: {
+  icon: ReactNode;
+  label: string;
+  onPress?: () => void;
+  on?: boolean;
+  disabled?: boolean;
+  title?: string;
+  badge?: number;
+}): ReactElement {
+  return (
+    <button
+      type="button"
+      style={{ ...S.barButton, ...(on ? S.barButtonOn : null), ...(disabled ? S.barButtonOff : null) }}
+      disabled={disabled}
+      aria-pressed={on}
+      title={title ?? label}
+      onClick={onPress}
+    >
+      <span style={S.barIcon}>{icon}{badge !== undefined && badge > 0 && <span style={S.badge}>{badge}</span>}</span>
+      <span>{label}</span>
+    </button>
+  );
+}
+
+/** The toolbar: the person's own controls at the left, the call's in the middle, and leaving at the right. */
+export function Toolbar({ own, call, leave }: { own: ReactNode; call: ReactNode; leave: ReactNode }): ReactElement {
+  return (
+    <div style={S.toolbar}>
+      <div style={S.toolbarSide}>{own}</div>
+      <div style={S.toolbarMiddle}>{call}</div>
+      <div style={{ ...S.toolbarSide, justifyContent: "flex-end" }}>{leave}</div>
+    </div>
+  );
+}
+
+/** Leaving the call, with how long it has been on. */
+export function LeaveButton({ label, onPress, title }: { label: string; onPress: () => void; title?: string }): ReactElement {
+  return <button type="button" style={S.leave} title={title ?? label} onClick={onPress}>{label}</button>;
+}
+
+/** A strip along the top of the stage: what the call is doing at the left, and its own controls at the right. */
+export function TopStrip({ left, right }: { left?: ReactNode; right?: ReactNode }): ReactElement {
+  return <div style={S.top}><span style={S.topLeft}>{left}</span><span style={{ flex: 1 }} />{right}</div>;
+}
+
+/** A switch between a speaker view and a gallery. */
+export function ViewSwitch({ view, onView }: { view: StageView; onView: (view: StageView) => void }): ReactElement {
+  return (
+    <button type="button" style={S.topControl} onClick={() => onView(view === "speaker" ? "gallery" : "speaker")} title="Switch the view">
+      {view === "speaker" ? "Gallery view" : "Speaker view"}
+    </button>
+  );
+}
+
+/** A panel docked at the side of the stage: its title, what it holds, which scrolls, and what stays at its foot,
+ *  a chat's composer. */
+export function SidePanel({ title, onClose, footer, children }: {
+  title: string;
+  onClose: () => void;
+  footer?: ReactNode;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <aside style={S.panel} aria-label={title}>
+      <div style={S.panelHead}>
+        <span style={S.panelTitle}>{title}</span>
+        <button type="button" style={S.panelClose} onClick={onClose} title="Close" aria-label={`Close ${title}`}>×</button>
+      </div>
+      <div style={S.panelBody}>{children}</div>
+      {footer && <div style={S.panelFoot}>{footer}</div>}
+    </aside>
+  );
+}
+
+/** The whole of a call: the top strip and the stage over the toolbar, with the panel beside them when it is open. */
+export function CallFrame({ top, stage, toolbar, panel }: { top: ReactNode; stage: ReactNode; toolbar: ReactNode; panel?: ReactNode }): ReactElement {
+  return (
+    <section style={S.frame} aria-label="call">
+      <div style={S.column}>
+        {top}
+        {stage}
+        {toolbar}
+      </div>
+      {panel}
+    </section>
+  );
+}
+
+/** The panel's own register, the page's: rows, a quiet line, and a heading, for whatever the app puts in it. */
+export const panelStyle = {
+  row: { padding: "9px 10px", borderRadius: 8, background: GROUND, display: "flex", flexDirection: "column", gap: 4 } as CSSProperties,
+  rowHead: { display: "flex", alignItems: "center", gap: 8, minWidth: 0 } as CSSProperties,
+  name: { fontWeight: 600, color: FG, flex: "none" } as CSSProperties,
+  quiet: { color: MUTED, fontSize: 12, margin: 0, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" } as CSSProperties,
+  heading: { margin: "10px 2px 2px", font: `600 11px ${FONT}`, letterSpacing: ".06em", textTransform: "uppercase", color: MUTED } as CSSProperties,
+  text: { margin: 0, color: FG, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as CSSProperties,
+  button: { font: `600 11.5px ${FONT}`, color: FG, background: BG, border: `1px solid ${RULE}`, borderRadius: 6, padding: "3px 9px", cursor: "pointer", flex: "none" } as CSSProperties,
+  avatar: (size: number): CSSProperties => ({ width: size, height: size, borderRadius: "50%", display: "grid", placeItems: "center", flex: "none", overflow: "hidden" }),
+  lamp: { width: 7, height: 7, borderRadius: "50%", background: THEME.ring, flex: "none" } as CSSProperties,
+} as const;
+
+const S: Record<string, CSSProperties> = {
+  frame: {
+    flex: 1, minHeight: 0, display: "flex", background: THEME.stage, color: THEME.text, font: `13px/1.45 ${FONT}`,
+  },
+  column: { flex: 1, minWidth: 0, display: "flex", flexDirection: "column" },
+  top: { display: "flex", alignItems: "center", gap: 10, padding: "8px 14px", minHeight: 40, flex: "none" },
+  topLeft: { color: THEME.dim, fontSize: 12.5, display: "flex", alignItems: "center", gap: 8 },
+  topControl: {
+    font: `600 12px ${FONT}`, color: THEME.text, background: THEME.tile, border: 0, borderRadius: 6,
+    padding: "5px 10px", cursor: "pointer",
+  },
+  stage: { flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: GAP, padding: "0 14px 12px", position: "relative" },
+  strip: { display: "flex", justifyContent: "center", gap: GAP, flex: "none", overflowX: "auto" },
+  stripCell: { width: 168, flex: "none" },
+  fit: { flex: 1, minHeight: 0, containerType: "size", display: "grid", placeItems: "center" },
+  featured: { width: "min(100cqw, calc(100cqh * 16 / 9))" },
+  gallery: { display: "grid", gap: GAP, justifyContent: "center", alignContent: "center" },
+  tile: {
+    position: "relative", aspectRatio: "16 / 9", width: "100%", background: THEME.tile, borderRadius: 10,
+    overflow: "hidden", outlineWidth: 3, outlineStyle: "solid", outlineOffset: -3, transition: "outline-color .15s ease, box-shadow .15s ease",
+  },
+  speaking: { boxShadow: `0 0 0 3px ${THEME.glow}` },
+  choosable: { cursor: "pointer" },
+  video: { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", display: "block" },
+  mirrored: { transform: "scaleX(-1)" },
+  avatarBox: { position: "absolute", inset: 0, display: "grid", placeItems: "center" },
+  avatarSmall: { transform: "scale(.55)" },
+  nameTag: {
+    position: "absolute", left: 8, bottom: 8, maxWidth: "calc(100% - 16px)", display: "flex", alignItems: "center", gap: 6,
+    padding: "3px 8px", borderRadius: 6, background: THEME.label, color: THEME.text, fontSize: 12.5, whiteSpace: "nowrap", overflow: "hidden",
+  },
+  nameTagSmall: { left: 5, bottom: 5, padding: "2px 6px", fontSize: 11, gap: 4 },
+  struck: { color: THEME.ring, display: "inline-flex", flex: "none" },
+  name: { fontWeight: 600, flex: "none" },
+  doing: { color: THEME.dim, display: "inline-flex", alignItems: "center", gap: 5, overflow: "hidden", textOverflow: "ellipsis" },
+  lamp: { width: 6, height: 6, borderRadius: "50%", background: THEME.ring, flex: "none" },
+  message: { display: "flex", flexDirection: "column", gap: 2 },
+  messageHead: { display: "flex", alignItems: "baseline", gap: 8 },
+  messageWho: { fontWeight: 600, color: FG },
+  messageAt: { color: MUTED, fontSize: 11.5, fontVariantNumeric: "tabular-nums" },
+  messageBody: { color: FG, fontSize: 13.5, lineHeight: 1.5, overflowWrap: "anywhere", display: "flex", flexDirection: "column", gap: 6 },
+  messageSaying: { color: MUTED },
+  toolbar: { display: "flex", alignItems: "center", gap: 8, padding: "6px 12px", background: THEME.bar, flex: "none" },
+  toolbarSide: { flex: 1, display: "flex", alignItems: "center", gap: 4, minWidth: 0 },
+  toolbarMiddle: { display: "flex", alignItems: "center", gap: 4, flex: "none" },
+  barButton: {
+    display: "inline-flex", flexDirection: "column", alignItems: "center", gap: 3, minWidth: 64, padding: "6px 8px",
+    background: "transparent", color: THEME.text, border: 0, borderRadius: 8, cursor: "pointer", font: `500 11.5px ${FONT}`,
+  },
+  barButtonOn: { color: THEME.ring },
+  barButtonOff: { opacity: 0.4, cursor: "default" },
+  barIcon: { position: "relative", display: "inline-flex" },
+  badge: {
+    position: "absolute", top: -5, right: -12, minWidth: 15, height: 15, padding: "0 4px", borderRadius: 999,
+    background: THEME.raised, color: THEME.text, font: `600 10px/15px ${FONT}`, textAlign: "center",
+  },
+  leave: {
+    font: `600 12.5px ${FONT}`, color: THEME.text, background: THEME.ring, border: 0, borderRadius: 8,
+    padding: "8px 14px", cursor: "pointer", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums",
+  },
+  panel: {
+    width: 360, flex: "none", display: "flex", flexDirection: "column", minHeight: 0,
+    background: BG, color: FG, borderLeft: `1px solid ${RULE}`,
+  },
+  panelHead: { display: "flex", alignItems: "center", gap: 8, padding: "12px 14px", flex: "none", borderBottom: `1px solid ${RULE}` },
+  panelTitle: { flex: 1, textAlign: "center", font: `600 13.5px ${FONT}`, color: FG },
+  panelClose: { font: `400 20px/1 ${FONT}`, color: MUTED, background: "transparent", border: 0, cursor: "pointer", padding: "0 4px" },
+  panelBody: { flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 12 },
+  panelFoot: { flex: "none", borderTop: `1px solid ${RULE}`, padding: "10px 12px 12px" },
+};
