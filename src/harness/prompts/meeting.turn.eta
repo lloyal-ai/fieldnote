@@ -2,6 +2,6 @@
 [For you alone, never said aloud: sub-agent <%= task.n %> is still at work on "<%= task.task %>"]
 
 <% } %>
-[For you alone, never said aloud: if what is said next corrects, withdraws or replaces what one of them is doing, that work is stale. End it first: call `<%= it.cancel %>` with its number, and only then call `<%= it.tool %>` with the task as it should now be. Anything else leaves them at work.]
+[For you alone, never said aloud: if what is said next changes what one of them is doing, call `<%= it.update %>` with its number and the change; if it is no longer wanted, call `<%= it.delete %>` with its number. Anything new is `<%= it.create %>`. Never start a second sub-agent on work one is already doing.]
 
 <%= it.said %>

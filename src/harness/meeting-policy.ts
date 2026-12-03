@@ -6,13 +6,17 @@
  * long as the task takes. A sub-agent is an agent with a caller: it was spawned from inside the talking agent's
  * call. The pool asks its policy about one agent at a time, so this is where the two differ:
  *
- * - **What each may call.** The agent that talks hands work over and asks after it; a sub-agent does the work and
- *   hands it in. A call out of place is answered with a sentence in its result's place, and the turn goes on.
+ * - **What each may call.** The agent that talks starts, asks after, changes and ends the work of sub-agents; a
+ *   sub-agent does the work and hands it in. A call out of place is answered with a sentence in its result's place,
+ *   and the turn goes on.
+ * - **A change to a sub-agent's work.** It reaches the sub-agent at its next step: after its next result, or in place
+ *   of its report, which it then writes with the change in hand. Never inside a report it was asked for.
  * - **What a turn that ends on words is.** For the agent that talks it is the answer. For a sub-agent it is never
  *   one: a sub-agent ends on the pool's terminal tool, so words alone send it back once, and after that it is
  *   asked for what it found through that tool, which frees its branch.
- * - **Who gives way when the context runs short.** A sub-agent does, and is asked for what it found: its work is
- *   never lost with it. The agent that talks does not: a reply is a few dozen tokens, and the person is waiting.
+ * - **Who gives way.** A sub-agent does when the context runs short, or when the agent that talks asks it to hand in
+ *   what it has, and is asked for what it found: its work is never lost with it. The agent that talks does not: a
+ *   reply is a few dozen tokens, and the person is waiting.
  * - **How a reply is written.** The agent that talks is a speculative agent: it waits at the end of each stretch
  *   the meeting will speak, so that what joins the conversation is what was spoken.
  *
@@ -20,7 +24,7 @@
  * in `prompts/`: `meeting.nudge-*` and `meeting.recovery`.
  */
 import { DefaultAgentPolicy, budgetPolicyOpts } from "@lloyal-labs/lloyal-agents";
-import type { Agent, ContextPressure, DefaultAgentPolicyOpts, ProduceAction, RecoveryAction } from "@lloyal-labs/lloyal-agents";
+import type { Agent, ContextPressure, DefaultAgentPolicyOpts, ProduceAction, RecoveryAction, ToolLifecycleHooks } from "@lloyal-labs/lloyal-agents";
 import { BUDGETS } from "./budgets.js";
 import { prompt, render } from "./prompts.js";
 
@@ -28,8 +32,12 @@ type Produced = Parameters<DefaultAgentPolicy["onProduced"]>;
 
 /** What a meeting tells its policy of itself. */
 export interface MeetingRoles {
-  /** The tools the agent that talks may call, by name, and the one of them that hands work over. */
-  readonly control: { readonly names: readonly string[]; readonly delegate: string };
+  /** The tools the agent that talks may call, by name, and the one of them that starts work. */
+  readonly control: { readonly names: readonly string[]; readonly create: string };
+  /** Whether the agent that talks asked this sub-agent to hand in what it has. */
+  handsIn(agent: Agent): boolean;
+  /** The next change to this sub-agent's task waiting to reach it, taken as it is read; null when none waits. */
+  noteFor(agent: Agent): string | null;
   /** Whether the token the agent that talks has just sampled begins a new stretch of its reply, so that the
    *  stretch before it is whole and waits to be spoken. */
   endsStretch(agent: Agent, text: string): boolean;
@@ -58,10 +66,10 @@ export class MeetingPolicy extends DefaultAgentPolicy {
     if (talks(agent)) {
       // Its own calls always go out: it never gives way, so no budget stands between it and handing work over.
       if (call && isControl) return { type: "tool_call", tc: call };
-      if (call) return { type: "nudge", message: render("meeting.nudge-not-yours", { tool: call.name, delegate: control.delegate }) };
+      if (call) return { type: "nudge", message: render("meeting.nudge-not-yours", { tool: call.name, create: control.create }) };
       // It is handed notes in square brackets and now and then answers with one of its own.
       if (ONLY_A_NOTE.test(parsed.content ?? "") && sentBack(agent) < SENT_BACK_AT_MOST) {
-        return { type: "nudge", message: render("meeting.nudge-note", { delegate: control.delegate }) };
+        return { type: "nudge", message: render("meeting.nudge-note", { create: control.create }) };
       }
       return super.onProduced(agent, parsed, pressure, config);
     }
@@ -78,9 +86,10 @@ export class MeetingPolicy extends DefaultAgentPolicy {
     return super.onProduced(agent, parsed, pressure, config);
   }
 
-  /** The agent that talks never gives way to pressure or to a clock; a sub-agent does as the default says. */
+  /** The agent that talks never gives way; a sub-agent does when it is asked to hand in what it has, or as the
+   *  default says. */
   override shouldExit(agent: Agent, pressure: ContextPressure): boolean {
-    return talks(agent) ? false : super.shouldExit(agent, pressure);
+    return talks(agent) ? false : this.meeting.handsIn(agent) || super.shouldExit(agent, pressure);
   }
 
   /** A sub-agent that is dropped is asked for what it found. A turn of the agent that talks has nothing to hand in. */
@@ -94,6 +103,20 @@ export class MeetingPolicy extends DefaultAgentPolicy {
   }
 }
 
+/** A change to a sub-agent's task reaching it at its next step: after its next result, or in place of its report.
+ *  A report it was asked for, on its way out, is left to stand. */
+const changesReach = (meeting: MeetingRoles): ToolLifecycleHooks => ({
+  afterAdmit: ({ agent }) => {
+    const change = meeting.noteFor(agent);
+    return change ? { type: "followUp", message: change } : undefined;
+  },
+  onReturn: ({ agent }) => {
+    if (agent.extracting) return undefined;
+    const change = meeting.noteFor(agent);
+    return change ? { type: "reject", message: change } : undefined;
+  },
+});
+
 /**
  * The policy of a meeting's pool, built in one place: the meeting's row of numbers, what its agents are told, and
  * the rules above. `terminal` is the tool a sub-agent hands in with; the pool binds its own when it opens.
@@ -105,7 +128,7 @@ export const meetingPolicy = (meeting: MeetingRoles, terminal: string): MeetingP
       nudge: (input) => render("meeting.nudge-wind-up", input),
       recovery: { prompt: ({ budget }) => prompt("meeting.recovery", { tool: terminal, budget }), ...BUDGETS.meeting.recovery },
     },
-    { acceptFreeText: true, terminalToolName: terminal },
+    { acceptFreeText: true, terminalToolName: terminal, hooks: [changesReach(meeting)] },
   ),
   meeting,
 );

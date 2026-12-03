@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Agent, ContextPressure, PolicyConfig, RecoveryAction } from "@lloyal-labs/lloyal-agents";
+import type { Agent, ContextPressure, PolicyConfig, RecoveryAction, ToolLifecycleHooks } from "@lloyal-labs/lloyal-agents";
 import { BUDGETS } from "../../src/harness/budgets.js";
 import { meetingPolicy } from "../../src/harness/meeting-policy.js";
 import type { MeetingPolicy } from "../../src/harness/meeting-policy.js";
@@ -24,9 +24,19 @@ const pressure = (over: Partial<ContextPressure> = {}): ContextPressure =>
 const config = { terminalToolName: REPORT } as unknown as PolicyConfig;
 const said = (content: string | null, ...calls: string[]) => ({ content, toolCalls: calls.map((name) => ({ name, arguments: "{}", id: name })) }) as Parameters<MeetingPolicy["onProduced"]>[1];
 
-/** The meeting's policy as the meeting builds it: its own numbers and its own words. */
-const policy = (): MeetingPolicy =>
-  meetingPolicy({ control: { names: ["delegate", "cancel", "check_status"], delegate: "delegate" }, endsStretch: () => true }, REPORT);
+const VERBS = { create: "create_task", read: "read_tasks", update: "update_task", delete: "delete_task" } as const;
+
+/** The meeting's policy as the meeting builds it: its own numbers and its own words. `handingIn` names the sub-agents
+ *  the agent that talks asked to hand in what they have; `notes` holds, by agent, the changes waiting to reach it. */
+const policy = ({ handingIn = new Set<number>(), notes = new Map<number, string[]>() } = {}): MeetingPolicy =>
+  meetingPolicy({
+    control: { names: Object.values(VERBS), create: VERBS.create },
+    endsStretch: () => true,
+    handsIn: (agent) => handingIn.has(agent.id),
+    noteFor: (agent) => notes.get(agent.id)?.shift() ?? null,
+  }, REPORT);
+/** The meeting's own part of a call's life: the one hook its policy carries. */
+const hooksOf = (p: MeetingPolicy): ToolLifecycleHooks => { const [hooks] = p.hooks ?? []; assert.ok(hooks, "the meeting's policy carries its hooks"); return hooks; };
 
 test("a meeting's row has no clock and no turn cap, and recovers a sub-agent however little it has done", () => {
   assert.equal("time" in BUDGETS.meeting, false);
@@ -50,11 +60,13 @@ test("a sub-agent that is dropped is asked for what it found, even with nothing 
 
 test("each agent may call only what is its own, and the agent that talks hands work over whatever the budget says", () => {
   const p = policy();
-  assert.match(JSON.stringify(p.onProduced(VOICE, said(null, "web_search"), pressure(), config)), /nudge.*cannot call web_search.*call delegate/);
-  assert.match(JSON.stringify(p.onProduced(SUB, said(null, "delegate"), pressure(), config)), /nudge.*delegated to you.*then report/);
-  assert.equal(p.onProduced(VOICE, said(null, "delegate"), pressure(), config).type, "tool_call");
+  assert.match(JSON.stringify(p.onProduced(VOICE, said(null, "web_search"), pressure(), config)), /nudge.*cannot call web_search.*call create_task/);
+  for (const verb of Object.values(VERBS)) {
+    assert.match(JSON.stringify(p.onProduced(SUB, said(null, verb), pressure(), config)), /nudge.*delegated to you.*then report/);
+    assert.equal(p.onProduced(VOICE, said(null, verb), pressure(), config).type, "tool_call");
+  }
   // Below the soft line the default would end a turn that calls before any tool has been used; its own calls still go out.
-  assert.equal(p.onProduced(VOICE, said(null, "delegate"), pressure({ headroom: -1 }), config).type, "tool_call");
+  assert.equal(p.onProduced(VOICE, said(null, VERBS.create), pressure({ headroom: -1 }), config).type, "tool_call");
   assert.notEqual(p.onProduced(SUB, said(null, "web_search"), pressure(), config).type, "nudge");
 });
 
@@ -89,6 +101,29 @@ test("a sub-agent that must wind up is told so in the meeting's own words", () =
   const told = policy().onProduced(subAgent(4, { toolCallCount: 3 }), said(null, "web_search"), pressure({ headroom: -1 }), config);
   assert.equal(told.type, "nudge");
   assert.match((told as { message: string }).message, /^The room for this task is nearly used up\. Hand in what you have found now with `report`, in no more than \d+ words\.$/);
+});
+
+test("a sub-agent asked to hand in what it has gives way at its next step, with room to spare; another, and the agent that talks, do not", () => {
+  const p = policy({ handingIn: new Set([SUB.id, VOICE.id]) });
+  assert.equal(p.shouldExit(SUB, pressure()), true);
+  assert.equal(p.shouldExit(subAgent(5), pressure()), false);
+  assert.equal(p.shouldExit(VOICE, pressure()), false);
+  // It is asked for what it found, as any sub-agent that gives way is.
+  assert.equal(p.onRecovery(SUB, pressure()).type, "extract");
+});
+
+test("a change to a task reaches its sub-agent once: after its next result, or in place of its report; never inside the report it was asked for", () => {
+  const notes = new Map<number, string[]>([[SUB.id, ["Also describe each figure."]]]);
+  const hooks = hooksOf(policy({ notes }));
+  const admitted = (agent: Agent) => hooks.afterAdmit?.({ agent, tool: "read_document", args: {}, outcome: "toolResult", result: {} });
+  assert.deepEqual(admitted(SUB), { type: "followUp", message: "Also describe each figure." });
+  assert.equal(admitted(SUB), undefined);
+  // Waiting when it goes to hand in: the report is sent back with the change, which it reads before handing in.
+  notes.set(SUB.id, ["Name the figures by number."]);
+  const returning = (agent: Agent) => hooks.onReturn?.({ agent, tool: REPORT, args: {}, raw: "{}", result: "found" });
+  assert.equal(returning(subAgent(SUB.id, { extracting: true })), undefined);   // a report it was asked for stands
+  assert.deepEqual(returning(SUB), { type: "reject", message: "Name the figures by number." });
+  assert.equal(returning(SUB), undefined);
 });
 
 test("only the agent that talks waits at the end of a stretch", () => {

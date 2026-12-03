@@ -18,11 +18,13 @@
  * greeting the person: its first turn is the app's own (`prompts/meeting.greeting.eta`), and it has picked up when
  * the first words of that greeting begin to sound. The view rings until then and lets nobody be heard.
  *
- * With `LLOYAL_SPIKE_MEETING_TOOLS=1` the agent can delegate: its tool `delegate` spawns a sub-agent for each
- * task in the SAME pool, from inside the call, and returns once each is seated or says there is no room. A
- * sub-agent holds every enabled source's tools; while it waits on a search or a page the agent that talks is
- * stepped as usual, so the reader can go on talking. It ends on the pool's terminal tool, and what it found is
- * said in a turn of its own. One line a turn goes to `$LLOYAL_SPIKE_MEETING/meeting.log`.
+ * With `LLOYAL_SPIKE_MEETING_TOOLS=1` the agent works through sub-agents with four tools, one noun and four verbs:
+ * `create_task` spawns a sub-agent for each task in the SAME pool, from inside the call, and returns once each is
+ * seated or says there is no room; `read_tasks` says how each is getting on; `update_task` changes a task under way,
+ * which its sub-agent reads at its next step; `delete_task` ends one, dropping its work or, kept, asking it to hand
+ * in what it has. A sub-agent holds every enabled source's tools; while it waits on a search or a page the agent
+ * that talks is stepped as usual, so the reader can go on talking. It ends on the pool's terminal tool, and what it
+ * found is said in a turn of its own. One line a turn goes to `$LLOYAL_SPIKE_MEETING/meeting.log`.
  *
  * What the reader types in the call's chat is heard on their track as if they had said it, and is a turn the same
  * way. What they hand over with it is made available to the pool's tools as it arrives, and the agent that talks is
@@ -86,18 +88,26 @@ const VOICE = "agent";
  *  clauses in order, and whether it has finished writing. */
 interface Reply { cutAt: number; clauses: Clause[]; written: boolean; wake: ReturnType<typeof createQueue<void, never>> }
 
-const DELEGATE = "delegate";
+/** The four things the agent that talks does with the work of sub-agents, one noun and four verbs: start it, ask
+ *  after it, change it, end it. Each addresses a sub-agent by the number it was told it by, and each takes a list,
+ *  since the pool reads one call from a turn. */
+const CREATE = "create_task";
+const READ = "read_tasks";
+const UPDATE = "update_task";
+const DELETE = "delete_task";
+const VERBS = [CREATE, READ, UPDATE, DELETE] as const;
 
-/** What the agent that talks calls to hand tasks to other agents: rig's `delegate` as the model sees it (the same
- *  name and the same `tasks`), run another way. Each task is a sub-agent spawned in the SAME pool as the caller,
- *  from inside this call, so the pool knows whose it is; the call returns once each is seated, or says which
- *  could not be and why. Nobody waits for the work: what each sub-agent found is said later. Fan-out, so the
- *  pool's loop goes on while they are seated; rig's own `delegate` nests a pool and waits for it. Its arguments
- *  are prose, so its grammar is sampled first. A tool that throws discards its caller, so every failure here is
- *  a result the model reads. */
-class DelegateInPool extends Tool<{ tasks?: unknown }> {
-  readonly name = DELEGATE;
-  readonly description = "Hand tasks to other agents, who can use the sources you were told of. It returns at once: go on talking, and you will be told what each one found.";
+/** The numbers a call names, as integers. */
+const numbersIn = (value: unknown): number[] => (Array.isArray(value) ? value : []).map(Number).filter(Number.isInteger);
+
+/** Start work: a sub-agent for each task, spawned in the SAME pool as the caller, from inside this call, so the pool
+ *  knows whose it is; the call returns once each is seated, or says which could not be and why. Nobody waits for the
+ *  work: what each sub-agent found is said later. Fan-out, so the pool's loop goes on while they are seated. Its
+ *  arguments are prose, so its grammar is sampled first. A tool that throws discards its caller, so every failure
+ *  here is a result the model reads. */
+class CreateTasks extends Tool<{ tasks?: unknown }> {
+  readonly name = CREATE;
+  readonly description = "Start sub-agents, one for each task, who can use the sources you were told of. It returns at once: go on talking, and you will be told what each one found. It always starts new ones: to change work under way, update it.";
   readonly parameters: JsonSchema = {
     type: "object",
     properties: { tasks: { type: "array", items: { type: "string" }, description: "Each task said in full: whoever takes it has not heard the last thing that was said." } },
@@ -109,7 +119,7 @@ class DelegateInPool extends Tool<{ tasks?: unknown }> {
   constructor(private readonly start: (task: string) => Operation<string | null>) { super(); }
   *execute(args: { tasks?: unknown }): Operation<unknown> {
     const tasks = (Array.isArray(args.tasks) ? args.tasks : []).map((task) => String(task).trim()).filter(Boolean);
-    if (tasks.length === 0) return { error: "Say what to delegate." };
+    if (tasks.length === 0) return { error: "Say what the task is." };
     const refused: { task: string; why: string }[] = [];
     for (const task of tasks) {
       const why = yield* this.start(task);
@@ -119,34 +129,10 @@ class DelegateInPool extends Tool<{ tasks?: unknown }> {
   }
 }
 
-const CANCEL = "cancel";
-
-/** What the agent that talks calls to stop agents whose tasks the reader no longer wants, by the numbers it was
- *  told them by. What a stopped agent had done is dropped, and nothing is said of it. */
-class Cancel extends Tool<{ tasks?: unknown }> {
-  readonly name = CANCEL;
-  readonly description = "Stop agents whose tasks are no longer wanted, by their numbers. What they had done is dropped.";
-  readonly parameters: JsonSchema = {
-    type: "object",
-    properties: { tasks: { type: "array", items: { type: "integer" }, description: "The numbers of the agents to stop, as you were told them." } },
-    required: ["tasks"],
-  };
-  constructor(private readonly stop: (task: number) => Operation<boolean>) { super(); }
-  *execute(args: { tasks?: unknown }): Operation<unknown> {
-    const cancelled: number[] = [];
-    for (const task of (Array.isArray(args.tasks) ? args.tasks : []).map(Number).filter(Number.isInteger)) {
-      if (yield* this.stop(task)) cancelled.push(task);
-    }
-    return { cancelled };
-  }
-}
-
-const STATUS = "check_status";
-
-/** What the agent that talks calls when it is asked how something is going: what each sub-agent is doing and has
- *  done, from the meeting's own record of them. Nothing is asked of a sub-agent, and none is disturbed. */
-class CheckStatus extends Tool<{ tasks?: unknown }> {
-  readonly name = STATUS;
+/** Ask after work: what each sub-agent is doing and has done, from the meeting's own record of them. Nothing is
+ *  asked of a sub-agent, and none is disturbed. */
+class ReadTasks extends Tool<{ tasks?: unknown }> {
+  readonly name = READ;
   readonly description = "How sub-agents are getting on: for each, its task, how long it has been at work, each search and page so far, and what it found if it is done. Call it when you are asked how something is going. It starts nothing and stops nothing.";
   readonly parameters: JsonSchema = {
     type: "object",
@@ -154,7 +140,69 @@ class CheckStatus extends Tool<{ tasks?: unknown }> {
   };
   constructor(private readonly progress: (tasks: readonly number[]) => unknown) { super(); }
   *execute(args: { tasks?: unknown }): Operation<unknown> {
-    return this.progress((Array.isArray(args.tasks) ? args.tasks : []).map(Number).filter(Number.isInteger));
+    return this.progress(numbersIn(args.tasks));
+  }
+}
+
+/** Change work under way: each sub-agent named reads its change at its next step and carries on with its task
+ *  changed. Its arguments are prose, so its grammar is sampled first. */
+class UpdateTasks extends Tool<{ tasks?: unknown }> {
+  readonly name = UPDATE;
+  readonly description = "Change what sub-agents at work are doing, by their numbers: each reads its change at its next step and carries on with its task changed.";
+  readonly parameters: JsonSchema = {
+    type: "object",
+    properties: {
+      tasks: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            n: { type: "integer", description: "The number of the sub-agent, as you were told it." },
+            change: { type: "string", description: "What to change or add, said in full." },
+          },
+          required: ["n", "change"],
+        },
+      },
+    },
+    required: ["tasks"],
+  };
+  readonly grammarOrder = "sampleFirst" as const;
+  /** `change` hands one sub-agent its change and answers null, or the sentence that says why it could not. */
+  constructor(private readonly change: (n: number, change: string) => Operation<string | null>) { super(); }
+  *execute(args: { tasks?: unknown }): Operation<unknown> {
+    const updated: number[] = [];
+    const notUpdated: { n: unknown; why: string }[] = [];
+    for (const asked of Array.isArray(args.tasks) ? args.tasks : []) {
+      const { n, change } = (asked ?? {}) as { n?: unknown; change?: unknown };
+      const number = Number(n), said = typeof change === "string" ? change.trim() : "";
+      const why = !Number.isInteger(number) || !said ? "Say its number and the change." : yield* this.change(number, said);
+      if (why === null) updated.push(number);
+      else notUpdated.push({ n, why });
+    }
+    return notUpdated.length === 0 ? { updated } : { updated, notUpdated };
+  }
+}
+
+/** End work: each sub-agent named stops. With `keep`, it hands in what it has found so far, and that is said as any
+ *  finding is; without, what it had done is dropped, and nothing is said of it. */
+class DeleteTasks extends Tool<{ tasks?: unknown; keep?: unknown }> {
+  readonly name = DELETE;
+  readonly description = "End sub-agents' work, by their numbers. With keep true, each hands in what it has found so far and you are told it; otherwise what it had done is dropped.";
+  readonly parameters: JsonSchema = {
+    type: "object",
+    properties: {
+      tasks: { type: "array", items: { type: "integer" }, description: "The numbers of the sub-agents, as you were told them." },
+      keep: { type: "boolean", description: "Hear what each has found so far." },
+    },
+    required: ["tasks"],
+  };
+  /** `end` ends one sub-agent's work, keeping what it found or not, and answers whether there was any to end. */
+  constructor(private readonly end: (n: number, keep: boolean) => Operation<boolean>) { super(); }
+  *execute(args: { tasks?: unknown; keep?: unknown }): Operation<unknown> {
+    const keep = args.keep === true;
+    const ended: number[] = [];
+    for (const n of numbersIn(args.tasks)) if (yield* this.end(n, keep)) ended.push(n);
+    return keep ? { handingIn: ended } : { deleted: ended };
   }
 }
 
@@ -239,8 +287,14 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
   // A call is handed files while it runs, so it takes every source that reads them, with none handed over yet.
   const sources = WITH_TOOLS ? yield* participating([], [], { stagedLater: true }) : [];
   const report = citedReport.tool;
-  /** The tasks delegated and not yet done, each by the number the agent that talks is told it by. */
-  const delegated = new Map<number, { task: string; agent: Agent; began: number; cancelled: boolean }>();
+  /** The tasks delegated and not yet done, each by the number the agent that talks is told it by: the task as it was
+   *  started, each change made to it since, the changes yet to reach its sub-agent, and whether it was asked to hand
+   *  in what it has. */
+  const delegated = new Map<number, { task: string; agent: Agent; began: number; cancelled: boolean; changes: string[]; unread: string[]; handingIn: boolean }>();
+  /** A task in words, as it now stands: as it was started, then each change made to it. */
+  const wordsOf = (task: { task: string; changes: readonly string[] }): string => [task.task, ...task.changes].join("; then: ");
+  /** The task a sub-agent is at work on, if it is at work on one. */
+  const taskOf = (agent: Agent) => [...delegated.values()].find((task) => task.agent.id === agent.id);
   /** Every task delegated in this meeting, done or not: where it stands, since when, and what came of it. */
   const record = new Map<number, { task: string; state: MeetingTaskState; agent: number | null; began: number; ended: number | null; found: string }>();
   /** What each agent did, in order: each call it made, and what came back once it had. */
@@ -263,17 +317,17 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
   /** What has come of finished tasks and is yet to be said. */
   const found: { task: string; findings: string }[] = [];
   let numbered = 0;
-  /** The pool the meeting runs in, from the moment its orchestrator starts: what `delegate` spawns into. */
+  /** The pool the meeting runs in, from the moment its orchestrator starts: what `create_task` spawns into. */
   let inPool: PoolContext | null = null;
   /** What a sub-agent is spawned with: told what the sources are, and that the report is its way back. */
   const taskPrompt = (): string =>
     [renderSpine({ abilities: [...sources], reference: [] }), render("inquiry.system", { preamble: render("meeting.task", { tool: report.name }), tool: report.name, takesSources: false, writesTheAnswer: true })].join("\n\n");
   /**
-   * A task is delegated: a sub-agent is spawned for it in the pool this call runs in, and the call that asked
-   * goes on once it is seated. A spawn asked for from inside a tool call is carried for as long as the call
-   * waits, never refused, so room is asked for first: a vacant sequence, and the context to hold the task.
+   * Work starts: a sub-agent is spawned for the task in the pool this call runs in, and the call that asked goes on
+   * once it is seated. A spawn asked for from inside a tool call is carried for as long as the call waits, never
+   * refused, so room is asked for first: a vacant sequence, and the context to hold the task.
    */
-  function* delegate(task: string): Operation<string | null> {
+  function* create(task: string): Operation<string | null> {
     const pool = inPool;
     if (!pool) return "The call is not ready to hand work over yet.";
     const systemPrompt = taskPrompt();
@@ -284,7 +338,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
     const n = ++numbered;
     try {
       const agent = yield* pool.spawn({ content: task, systemPrompt, key: `task-${n}` });
-      delegated.set(n, { task, agent, began: Date.now(), cancelled: false });
+      delegated.set(n, { task, agent, began: Date.now(), cancelled: false, changes: [], unread: [], handingIn: false });
       record.set(n, { task, state: "delegated", agent: agent.id, began: Date.now(), ended: null, found: "" });
       trace("delegated", { task: n, agent: agent.id, words: task, sequences: store.available });
       yield* taskIs(n, task, "delegated");
@@ -295,19 +349,38 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
       return error instanceof SpawnRefused ? "There is no room for another sub-agent until one finishes or is stopped." : "It could not be started.";
     }
   }
-  /** A task is cancelled: its agent is discarded, as the reader's own cancel of an agent would discard it. */
-  function* cancel(n: number): Operation<boolean> {
+  /** Work under way changes: the change waits to reach its sub-agent at its next step, and the task reads as changed
+   *  wherever it is shown. */
+  function* update(n: number, change: string): Operation<string | null> {
     const task = delegated.get(n);
-    if (!task || task.cancelled) return false;
+    if (!task || task.cancelled || task.handingIn) return "No sub-agent is at work under that number.";
+    task.changes.push(change);
+    task.unread.push(render("meeting.update", { change }));
+    const words = wordsOf(task);
+    record.set(n, { ...record.get(n)!, task: words });
+    trace("updated", { task: n, change });
+    yield* taskIs(n, words, "delegated");
+    return null;
+  }
+  /** Work ends. Kept, its sub-agent is asked to hand in what it has at its next step, and what it found is said as any
+   *  finding is. Not kept, its agent is discarded, as the reader's own stop of an agent would discard it. */
+  function* end(n: number, keep: boolean): Operation<boolean> {
+    const task = delegated.get(n);
+    if (!task || task.cancelled || task.handingIn) return false;
+    if (keep) {
+      task.handingIn = true;
+      trace("handing-in", { task: n, words: wordsOf(task) });
+      return true;
+    }
     task.cancelled = true;
     run.cancel(task.agent.id);
-    trace("cancelled", { task: n, words: task.task });
-    yield* taskIs(n, task.task, "cancelled");
+    trace("cancelled", { task: n, words: wordsOf(task) });
+    yield* taskIs(n, wordsOf(task), "cancelled");
     return true;
   }
-  // A pool has one set of tools, on its shared header: the two the talking agent calls, the sources' tools an
+  // A pool has one set of tools, on its shared header: the four the talking agent calls, the sources' tools an
   // agent a task was delegated to calls, and the report. Which agent may call which is this app's policy, below.
-  const tools: Tool[] = WITH_TOOLS ? [new DelegateInPool(delegate), new Cancel(cancel), new CheckStatus(progress), ...sources.flatMap((source) => [...source.tools]), report] : [];
+  const tools: Tool[] = WITH_TOOLS ? [new CreateTasks(create), new ReadTasks(progress), new UpdateTasks(update), new DeleteTasks(end), ...sources.flatMap((source) => [...source.tools]), report] : [];
 
   const replies = new Map<number, Reply>();
   const replyOf = (agentId: number): Reply =>
@@ -351,7 +424,12 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
     }
   };
   // The pool's policy is the meeting's own, on the meeting's own numbers: see `meeting-policy.ts`.
-  const policy = meetingPolicy({ control: { names: [DELEGATE, CANCEL, STATUS], delegate: DELEGATE }, endsStretch }, report.name);
+  const policy = meetingPolicy({
+    control: { names: VERBS, create: CREATE },
+    endsStretch,
+    handsIn: (agent) => taskOf(agent)?.handingIn ?? false,
+    noteFor: (agent) => taskOf(agent)?.unread.shift() ?? null,
+  }, report.name);
 
   /** When each agent wrote its first token, and each call it made: when it went out and when its result came back. */
   const firstTokenAt = new Map<number, number>();
@@ -555,10 +633,10 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
     // Stopped by the agent that talks, or by the person from the feed: either way it reads as stopped.
     const stopped = task.cancelled || final.failed === "user_cancel";
     record.set(n, { ...record.get(n)!, found: findings });
-    if (!task.cancelled) yield* taskIs(n, task.task, stopped ? "cancelled" : final.failed ? "failed" : "done");
+    if (!task.cancelled) yield* taskIs(n, wordsOf(task), stopped ? "cancelled" : final.failed ? "failed" : "done");
     trace("worked", { task: n, agent: final.id, ms: Date.now() - task.began, cancelled: task.cancelled, failed: final.failed ?? null, toolCalls: final.toolCallCount, findings: findings.slice(0, 300), sequences: store.available });
     // What a cancelled task had done is dropped: the reader asked for something else.
-    if (!stopped) found.push({ task: task.task, findings: findings || "Nothing came of it." });
+    if (!stopped) found.push({ task: wordsOf(task), findings: findings || "Nothing came of it." });
   }
 
   const orchestrate: Orchestrator = function* (pool) {
@@ -591,8 +669,8 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
         const shared = handed.length > 0 ? sharedNote(sources, handed) : "";
         const words = [carried, heard].filter(Boolean).join(" ");
         const said = shared && words ? `${shared}\n\n${words}` : shared || words;
-        const running = [...delegated].filter(([, task]) => !task.cancelled).map(([number, task]) => ({ n: number, task: task.task }));
-        const dropped = yield* turn(pool, pieces[pieces.length - 1]!, running.length > 0 ? render("meeting.turn", { running, said, tool: DELEGATE, cancel: CANCEL }) : said, n);
+        const running = [...delegated].filter(([, task]) => !task.cancelled && !task.handingIn).map(([number, task]) => ({ n: number, task: wordsOf(task) }));
+        const dropped = yield* turn(pool, pieces[pieces.length - 1]!, running.length > 0 ? render("meeting.turn", { running, said, create: CREATE, update: UPDATE, delete: DELETE }) : said, n);
         carried = dropped ? said : "";
       } else {
         // Nobody is talking and something has come back: the agent says what came of it. Talked over while it was
@@ -607,7 +685,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
   const told = sources.map((source) => ({ name: source.manifest.protocol.name, useWhen: source.manifest.protocol.useWhen }));
   trace("open", { stream: stream.address, tools: tools.map((tool) => tool.name), sources: told.map((source) => source.name), warm: session.trunk !== null, sequences: store.available });
   yield* withSpine(
-    { parent: session.trunk ?? undefined, systemPrompt: render("meeting.system", { sources: told, tool: DELEGATE, cancel: CANCEL, status: STATUS }), ...(tools.length > 0 ? { tools } : {}), enableThinking: false },
+    { parent: session.trunk ?? undefined, systemPrompt: render("meeting.system", { sources: told, create: CREATE, read: READ, update: UPDATE, delete: DELETE }), ...(tools.length > 0 ? { tools } : {}), enableThinking: false },
     function* (spine) {
       const pool = yield* agentPool({ parent: spine, tools, ...(WITH_TOOLS ? { terminal: report } : {}), pruneOnReturn: true, enableThinking: false, policy, orchestrate });
       trace("closed", { agents: pool.agents.length, failure: pool.failure?.message ?? null, totalTokens: pool.totalTokens });
