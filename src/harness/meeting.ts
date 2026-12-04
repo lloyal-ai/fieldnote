@@ -27,9 +27,9 @@
  * found is said in a turn of its own. One line a turn goes to `$LLOYAL_SPIKE_MEETING/meeting.log`.
  *
  * What the reader types in the call's chat is heard on their track as if they had said it, and is a turn the same
- * way. What they hand over with it is made available to the pool's tools as it arrives, and the agent that talks is
- * told what it was, so a task it hands on can name it: every source that reads such things is in the call from its
- * start for that.
+ * way. What they hand over with it is made available to the pool's tools as it arrives, the agent that talks is told
+ * what it was, so a task it hands on can name it, and every sub-agent started after is told it as the source that
+ * reads it lists it: every source that reads such things is in the call from its start for that.
  */
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join as pathTo } from "node:path";
@@ -254,6 +254,12 @@ function sharedNote(sources: readonly Ability[], handed: readonly Attachment[]):
   return render("meeting.shared", { described: described.join("\n"), unopened: handed.length - opened });
 }
 
+/** What a sub-agent is spawned with: told what the sources are, the files the call has been handed as each source
+ *  that reads them lists them, and that `tool`, the report, is its way back. It is not on the call and heard nothing
+ *  said there, so this list is how it knows a file by the name its tools take. */
+export const taskPrompt = (sources: readonly Ability[], shared: readonly Attachment[], tool: string): string =>
+  [renderSpine({ abilities: [...sources], reference: shared }), render("inquiry.system", { preamble: render("meeting.task", { tool }), tool, takesSources: false, writesTheAnswer: true })].join("\n\n");
+
 /** What the app does on a live stream: a stream that carries the reader's voice is a meeting, from the moment
  *  it does and for as long as it is open. */
 export function meetings({ run, session }: { run: Execution; session: Session }): (stream: LiveStream) => Operation<void> {
@@ -314,14 +320,13 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
       })),
     };
   };
+  /** What the reader has handed over in the call so far, each root once, by its digest: what a sub-agent is told of. */
+  const shared = new Map<string, Attachment>();
   /** What has come of finished tasks and is yet to be said. */
   const found: { task: string; findings: string }[] = [];
   let numbered = 0;
   /** The pool the meeting runs in, from the moment its orchestrator starts: what `create_task` spawns into. */
   let inPool: PoolContext | null = null;
-  /** What a sub-agent is spawned with: told what the sources are, and that the report is its way back. */
-  const taskPrompt = (): string =>
-    [renderSpine({ abilities: [...sources], reference: [] }), render("inquiry.system", { preamble: render("meeting.task", { tool: report.name }), tool: report.name, takesSources: false, writesTheAnswer: true })].join("\n\n");
   /**
    * Work starts: a sub-agent is spawned for the task in the pool this call runs in, and the call that asked goes on
    * once it is seated. A spawn asked for from inside a tool call is carried for as long as the call waits, never
@@ -330,7 +335,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
   function* create(task: string): Operation<string | null> {
     const pool = inPool;
     if (!pool) return "The call is not ready to hand work over yet.";
-    const systemPrompt = taskPrompt();
+    const systemPrompt = taskPrompt(sources, [...shared.values()], report.name);
     if (store.available < 1 || !pool.canFit(ctx.tokenizeSync(`${systemPrompt}\n${task}`, false).length)) {
       trace("no-room", { words: task, sequences: store.available });
       return "There is no room for another sub-agent until one finishes or is stopped.";
@@ -666,9 +671,10 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
         // What was handed over with it is the run's from now on, and the agent that talks is told what it was.
         const handed = pieces.flatMap((piece) => piece.attachments ?? []);
         if (handed.length > 0) pool.stage(handed);
-        const shared = handed.length > 0 ? sharedNote(sources, handed) : "";
+        for (const root of handed) shared.set(root.digest, root);
+        const note = handed.length > 0 ? sharedNote(sources, handed) : "";
         const words = [carried, heard].filter(Boolean).join(" ");
-        const said = shared && words ? `${shared}\n\n${words}` : shared || words;
+        const said = note && words ? `${note}\n\n${words}` : note || words;
         const running = [...delegated].filter(([, task]) => !task.cancelled && !task.handingIn).map(([number, task]) => ({ n: number, task: wordsOf(task) }));
         const dropped = yield* turn(pool, pieces[pieces.length - 1]!, running.length > 0 ? render("meeting.turn", { running, said, create: CREATE, update: UPDATE, delete: DELETE }) : said, n);
         carried = dropped ? said : "";
