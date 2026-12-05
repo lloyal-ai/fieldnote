@@ -9,6 +9,9 @@
  * - **What each may call.** The agent that talks starts, asks after, changes and ends the work of sub-agents; a
  *   sub-agent does the work and hands it in. A call out of place is answered with a sentence in its result's place,
  *   and the turn goes on.
+ * - **Where a turn of the agent that talks ends.** It says what it is doing, then starts, changes or ends work: its
+ *   turn is over once that call's result is booked, so nothing is said after the call. It asks where work stands once
+ *   a turn, and then says it: a second read is told to say what it read, and a third ends the turn.
  * - **A change to a sub-agent's work.** It reaches the sub-agent at its next step: after its next result, or in place
  *   of its report, which it then writes with the change in hand. Never inside a report it was asked for.
  * - **What a turn that ends on words is.** For the agent that talks it is the answer. For a sub-agent it is never
@@ -32,8 +35,11 @@ type Produced = Parameters<DefaultAgentPolicy["onProduced"]>;
 
 /** What a meeting tells its policy of itself. */
 export interface MeetingRoles {
-  /** The tools the agent that talks may call, by name, and the one of them that starts work. */
-  readonly control: { readonly names: readonly string[]; readonly create: string };
+  /** The tools the agent that talks may call, by name, the one of them that starts work, and the one that reads where
+   *  work stands. */
+  readonly control: { readonly names: readonly string[]; readonly create: string; readonly read: string };
+  /** What the agent that talks has said so far in this turn: its answer when the turn ends on a call. */
+  said(agent: Agent): string;
   /** Whether the agent that talks asked this sub-agent to hand in what it has. */
   handsIn(agent: Agent): boolean;
   /** The next change to this sub-agent's task waiting to reach it, taken as it is read; null when none waits. */
@@ -64,8 +70,14 @@ export class MeetingPolicy extends DefaultAgentPolicy {
     const call = parsed.toolCalls[0];
     const isControl = call !== undefined && control.names.includes(call.name);
     if (talks(agent)) {
-      // Its own calls always go out: it never gives way, so no budget stands between it and handing work over.
-      if (call && isControl) return { type: "tool_call", tc: call };
+      // Its own calls always go out: it never gives way, so no budget stands between it and handing work over. Where
+      // work stands it reads once a turn: a second read is told to say what it read, and a third ends the turn.
+      if (call && isControl) {
+        const reads = call.name === control.read ? agent.toolHistory.filter((entry) => entry.name === control.read).length : 0;
+        if (reads === 1) return { type: "nudge", message: render("meeting.nudge-read-once") };
+        if (reads > 1) return { type: "free_text_return", content: parsed.content ?? "" };
+        return { type: "tool_call", tc: call };
+      }
       if (call) return { type: "nudge", message: render("meeting.nudge-not-yours", { tool: call.name, create: control.create }) };
       // It is handed notes in square brackets and now and then answers with one of its own.
       if (ONLY_A_NOTE.test(parsed.content ?? "") && sentBack(agent) < SENT_BACK_AT_MOST) {
@@ -103,10 +115,16 @@ export class MeetingPolicy extends DefaultAgentPolicy {
   }
 }
 
-/** A change to a sub-agent's task reaching it at its next step: after its next result, or in place of its report.
- *  A report it was asked for, on its way out, is left to stand. */
-const changesReach = (meeting: MeetingRoles): ToolLifecycleHooks => ({
-  afterAdmit: ({ agent }) => {
+/** The meeting's part of a call's life. A call of the agent that talks that starts, changes or ends work ends its
+ *  turn once booked, with what it said before the call: nothing is said after it. A change to a sub-agent's task
+ *  reaches it at its next step: after its next result, or in place of its report; a report it was asked for, on its
+ *  way out, is left to stand. */
+const meetingHooks = (meeting: MeetingRoles): ToolLifecycleHooks => ({
+  afterAdmit: ({ agent, tool }) => {
+    if (talks(agent)) {
+      const acts = meeting.control.names.includes(tool) && tool !== meeting.control.read;
+      return acts ? { type: "end", result: meeting.said(agent) } : undefined;
+    }
     const change = meeting.noteFor(agent);
     return change ? { type: "followUp", message: change } : undefined;
   },
@@ -128,7 +146,7 @@ export const meetingPolicy = (meeting: MeetingRoles, terminal: string): MeetingP
       nudge: (input) => render("meeting.nudge-wind-up", input),
       recovery: { prompt: ({ budget }) => prompt("meeting.recovery", { tool: terminal, budget }), ...BUDGETS.meeting.recovery },
     },
-    { acceptFreeText: true, terminalToolName: terminal, hooks: [changesReach(meeting)] },
+    { acceptFreeText: true, terminalToolName: terminal, hooks: [meetingHooks(meeting)] },
   ),
   meeting,
 );

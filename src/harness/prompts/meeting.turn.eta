@@ -1,7 +1,5 @@
-<% for (const task of it.running) { %>
-[For you alone, never said aloud: sub-agent <%= task.n %> is still at work on "<%= task.task %>"]
-
-<% } %>
-[For you alone, never said aloud: if what is said next changes what one of them is doing, call `<%= it.update %>` with its number and the change; if it is no longer wanted, call `<%= it.delete %>` with its number. Anything new is `<%= it.create %>`. Never start a second sub-agent on work one is already doing.]
-
-<%= it.said %>
+<% const at = it.running.map((t) => `sub-agent ${t.n}, at work for ${t.seconds} seconds on "${t.task}"${t.last ? `, last step: ${t.last}` : ""}`) %>
+<%~ [
+  `[For you alone, never said aloud: ${at.join("; ")}. If what they say next changes one of these, call \`${it.update}\` with its number; if it is no longer wanted, \`${it.delete}\`. Anything new is \`${it.create}\`.]`,
+  it.said,
+].join("\n\n") %>

@@ -30,7 +30,8 @@ const VERBS = { create: "create_task", read: "read_tasks", update: "update_task"
  *  the agent that talks asked to hand in what they have; `notes` holds, by agent, the changes waiting to reach it. */
 const policy = ({ handingIn = new Set<number>(), notes = new Map<number, string[]>() } = {}): MeetingPolicy =>
   meetingPolicy({
-    control: { names: Object.values(VERBS), create: VERBS.create },
+    control: { names: Object.values(VERBS), create: VERBS.create, read: VERBS.read },
+    said: () => "On it.",
     endsStretch: () => true,
     handsIn: (agent) => handingIn.has(agent.id),
     noteFor: (agent) => notes.get(agent.id)?.shift() ?? null,
@@ -129,4 +130,24 @@ test("a change to a task reaches its sub-agent once: after its next result, or i
 test("only the agent that talks waits at the end of a stretch", () => {
   const p = policy();
   assert.deepEqual([p.shouldWait(VOICE, "."), p.shouldWait(SUB, ".")], [true, false]);
+});
+
+test("the agent that talks reads where work stands once a turn: a second read is told to say what it read, a third ends its turn", () => {
+  const p = policy();
+  const booked = (outcome: "toolResult" | "nudge") => ({ name: VERBS.read, args: "{}", resultCells: 10, contextAfterPercent: 80, timestamp: 0, outcome });
+  const reads = (history: Agent["toolHistory"]) => p.onProduced(agentOf(1, { toolHistory: history }), said("Let me see.", VERBS.read), pressure(), config);
+  assert.equal(reads([]).type, "tool_call");
+  const second = reads([booked("toolResult")]);
+  assert.equal(second.type, "nudge");
+  assert.match((second as { message: string }).message, /^You have just read where the work stands\./);
+  assert.deepEqual(reads([booked("toolResult"), booked("nudge")]), { type: "free_text_return", content: "Let me see." });
+});
+
+test("a call of the agent that talks that starts, changes or ends work ends its turn once booked, with what it said; reading where work stands does not", () => {
+  const hooks = hooksOf(policy());
+  const admitted = (agent: Agent, tool: string) => hooks.afterAdmit?.({ agent, tool, args: {}, outcome: "toolResult", result: {} });
+  for (const verb of [VERBS.create, VERBS.update, VERBS.delete]) assert.deepEqual(admitted(VOICE, verb), { type: "end", result: "On it." });
+  assert.equal(admitted(VOICE, VERBS.read), undefined);
+  // A sub-agent's results never end its turn this way: it ends on its report.
+  assert.equal(admitted(SUB, "web_search"), undefined);
 });

@@ -24,10 +24,10 @@ const systemFiles = fs.readdirSync(DIR).filter((f) => f.endsWith(".system.eta"))
 const INPUTS: Record<string, Record<string, unknown>> = {
   "answer.system": {},
   "clarify": { questions: ["one?", "two?"] },
-  "meeting.system": { sources: [{ name: "web_research", useWhen: "the open web" }], create: "create_task", read: "read_tasks", update: "update_task", delete: "delete_task" },   // SPIKE: a spoken turn through a pool (2026-11-28; provisional)
-  "meeting.found": { task: "T", findings: "what came of it" },   // SPIKE
+  "meeting.system": { sources: [{ name: "web_research", useWhen: "the open web" }], sourced: false, create: "create_task", read: "read_tasks", update: "update_task", delete: "delete_task" },   // SPIKE: a spoken turn through a pool (2026-11-28; provisional)
+  "meeting.found": { task: "T", findings: "what came of it", movedOn: false, sourced: false },   // SPIKE
   "meeting.task": { tool: "report" },   // SPIKE
-  "meeting.turn": { running: [{ n: 1, task: "T" }], said: "what the reader said", create: "create_task", update: "update_task", delete: "delete_task" },   // SPIKE
+  "meeting.turn": { running: [{ n: 1, task: "T", seconds: 40, last: "watch (done)" }], said: "what the reader said", create: "create_task", update: "update_task", delete: "delete_task" },   // SPIKE
   "meeting.update": { change: "also describe each figure" },   // SPIKE: a change to a task, as its sub-agent reads it
   "meeting.greeting": {},   // SPIKE: what the agent is told as it picks up
   "meeting.recovery": { budget: 120, tool: "report" },   // SPIKE: a sub-agent whose work is over hands in
@@ -37,6 +37,7 @@ const INPUTS: Record<string, Record<string, unknown>> = {
   "meeting.nudge-your-task": { terminal: "report" },   // SPIKE
   "meeting.shared": { described: "Report — 12 pages", unopened: 1 },   // SPIKE: what the reader handed over in the chat
   "meeting.nudge-look-first": { terminal: "report" },   // SPIKE
+  "meeting.nudge-read-once": {},   // SPIKE: the agent that talks reads where work stands once a turn
   "inquiry.system": { preamble: "the source's preamble", takesSources: true, writesTheAnswer: false, tool: "report" },
   "plan": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [{ name: "web", useWhen: "for the web", toc: null }], coverage: null },
   "plan-flat": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [], coverage: null },
@@ -62,8 +63,8 @@ test("every prompt renders from its declared input, and reads no key the input d
 // SPIKE: what is said next may change a sub-agent's work, end it, or add new work, and the agent that talks reads
 // how at the turn itself, where it reads who is at work.
 test("a turn taken while sub-agents work says, once and by the tools' own names, how to change, end or add to their work", () => {
-  const out = render("meeting.turn", { running: [{ n: 1, task: "A" }, { n: 2, task: "B" }], said: "what was said", create: "add_it", update: "change_it", delete: "end_it" }, { onMissing: strict });
-  for (const n of [1, 2]) assert.ok(out.includes(`sub-agent ${n} is still at work`), `sub-agent ${n} is named as at work`);
+  const out = render("meeting.turn", { running: [{ n: 1, task: "A", seconds: 5, last: "" }, { n: 2, task: "B", seconds: 9, last: "web_search" }], said: "what was said", create: "add_it", update: "change_it", delete: "end_it" }, { onMissing: strict });
+  for (const n of [1, 2]) assert.ok(out.includes(`sub-agent ${n}, at work for`), `sub-agent ${n} is named as at work`);
   for (const verb of ["change_it", "end_it", "add_it"]) assert.equal(out.split(`\`${verb}\``).length - 1, 1, `\`${verb}\` is named once, for all of them`);
   assert.ok(out.indexOf("`change_it`") < out.indexOf("`add_it`"), "changing what is under way is said before adding new work");
   assert.ok(out.endsWith("what was said"), "what the person said comes last, after every note");
@@ -83,6 +84,33 @@ test("something handed over in a call is told to the agent as the source that re
   const none = render("meeting.shared", { described: "", unopened: 1 }, { onMissing: strict });
   assert.ok(none.includes("One thing they shared nobody on this call can open yet"));
   assert.ok(!none.includes("name it in the task"), "a task cannot be handed what nobody can open");
+  // Each line stands on its own: the template's tags do not swallow the line breaks between them.
+  const one = render("meeting.shared", { described: "4e6ce8b30350: video, 10.1 s long, its sound not transcribed", unopened: 0 }, { onMissing: strict });
+  assert.ok(one.includes("its sound not transcribed\nWhoever you hand a task about it to"), one);
+});
+
+// SPIKE: what the agent that talks is told, by what it is given.
+test("a finding brings the talk back to what was asked only when the talk has moved on since", () => {
+  const moved = render("meeting.found", { task: "T", findings: "F", movedOn: true, sourced: false }, { onMissing: strict });
+  const still = render("meeting.found", { task: "T", findings: "F", movedOn: false, sourced: false }, { onMissing: strict });
+  assert.ok(moved.includes("bring them back to it"));
+  assert.ok(!still.includes("bring them back to it") && still.includes("Tell them what it found"));
+  assert.ok(!still.includes("what this is about"), "never told to open with what it is about");
+});
+
+test("the turn note says how long each task has been at work and the last step its sub-agent took", () => {
+  const out = render("meeting.turn", { running: [{ n: 2, task: "find the style", seconds: 40, last: "watch (done)" }], said: "S", create: "create_task", update: "update_task", delete: "delete_task" }, { onMissing: strict });
+  assert.ok(out.includes("sub-agent 2, at work for 40 seconds on \"find the style\", last step: watch (done)"), out);
+});
+
+test("the agent that talks answers from what it knows unless the call is sourced, and never echoes asking after work", () => {
+  const base = { sources: [{ name: "web_research", useWhen: "the open web" }], create: "create_task", read: "read_tasks", update: "update_task", delete: "delete_task" };
+  const open = render("meeting.system", { ...base, sourced: false }, { onMissing: strict });
+  const sourced = render("meeting.system", { ...base, sourced: true }, { onMissing: strict });
+  assert.ok(open.includes("Answer from what you know") && open.includes("verified or evidence-based answers only"));
+  assert.ok(sourced.includes("Every factual answer comes from a sub-agent") && !sourced.includes("Answer from what you know"));
+  assert.ok(!open.includes("how something is going") && !open.includes("Do not answer from memory"));
+  assert.ok(open.includes("Nothing you write after the call is said"));
 });
 
 test("at run time a missing input is reported and rendered empty — never the word undefined, never a lost run", () => {

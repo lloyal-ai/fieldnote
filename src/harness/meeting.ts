@@ -96,6 +96,9 @@ const READ = "read_tasks";
 const UPDATE = "update_task";
 const DELETE = "delete_task";
 const VERBS = [CREATE, READ, UPDATE, DELETE] as const;
+/** Whether every factual answer in a call must come through a sub-agent, with where it came from. Off: the agent that
+ *  talks answers from what it knows when nothing needs looking up, and the person can ask for sourced answers only. */
+const SOURCED = false;
 
 /** The numbers a call names, as integers. */
 const numbersIn = (value: unknown): number[] => (Array.isArray(value) ? value : []).map(Number).filter(Number.isInteger);
@@ -295,8 +298,8 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
   const report = citedReport.tool;
   /** The tasks delegated and not yet done, each by the number the agent that talks is told it by: the task as it was
    *  started, each change made to it since, the changes yet to reach its sub-agent, and whether it was asked to hand
-   *  in what it has. */
-  const delegated = new Map<number, { task: string; agent: Agent; began: number; cancelled: boolean; changes: string[]; unread: string[]; handingIn: boolean }>();
+   *  in what it has, and how many times the reader had spoken when it was started. */
+  const delegated = new Map<number, { task: string; agent: Agent; began: number; askedAt: number; cancelled: boolean; changes: string[]; unread: string[]; handingIn: boolean }>();
   /** A task in words, as it now stands: as it was started, then each change made to it. */
   const wordsOf = (task: { task: string; changes: readonly string[] }): string => [task.task, ...task.changes].join("; then: ");
   /** The task a sub-agent is at work on, if it is at work on one. */
@@ -322,8 +325,10 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
   };
   /** What the reader has handed over in the call so far, each root once, by its digest: what a sub-agent is told of. */
   const shared = new Map<string, Attachment>();
-  /** What has come of finished tasks and is yet to be said. */
-  const found: { task: string; findings: string }[] = [];
+  /** What has come of finished tasks and is yet to be said, and whether the reader has spoken since it was asked. */
+  const found: { task: string; findings: string; movedOn: boolean }[] = [];
+  /** How many turns the reader has taken: what says whether the talk has moved on since a task was started. */
+  let readerTurns = 0;
   let numbered = 0;
   /** The pool the meeting runs in, from the moment its orchestrator starts: what `create_task` spawns into. */
   let inPool: PoolContext | null = null;
@@ -343,7 +348,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
     const n = ++numbered;
     try {
       const agent = yield* pool.spawn({ content: task, systemPrompt, key: `task-${n}` });
-      delegated.set(n, { task, agent, began: Date.now(), cancelled: false, changes: [], unread: [], handingIn: false });
+      delegated.set(n, { task, agent, began: Date.now(), askedAt: readerTurns, cancelled: false, changes: [], unread: [], handingIn: false });
       record.set(n, { task, state: "delegated", agent: agent.id, began: Date.now(), ended: null, found: "" });
       trace("delegated", { task: n, agent: agent.id, words: task, sequences: store.available });
       yield* taskIs(n, task, "delegated");
@@ -430,7 +435,8 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
   };
   // The pool's policy is the meeting's own, on the meeting's own numbers: see `meeting-policy.ts`.
   const policy = meetingPolicy({
-    control: { names: VERBS, create: CREATE },
+    control: { names: VERBS, create: CREATE, read: READ },
+    said: (agent) => replyOf(agent.id).clauses.map((clause) => clause.text).join(" "),
     endsStretch,
     handsIn: (agent) => taskOf(agent)?.handingIn ?? false,
     noteFor: (agent) => taskOf(agent)?.unread.shift() ?? null,
@@ -602,7 +608,16 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
       outcome = { kept: "dropped" };
     } else {
       // The turn is over: the spine takes what the agent's branch holds, which is the turn as it was asked and
-      // every clause that was kept. The clause written ahead goes with its fork.
+      // every clause that was kept. The clause written ahead goes with its fork. A turn that was not talked over
+      // keeps once more first: one that ended on its call holds the call and its result on its fork, past its last
+      // clause, and they join the conversation with it.
+      if (bargedAt === null) {
+        try {
+          yield* pool.keep(agent);
+        } catch (error) {
+          if (!(error instanceof FastForwardRefused)) throw error;
+        }
+      }
       const began = performance.now();
       try {
         const moved = yield* pool.fastForwardSpine(agent);
@@ -641,7 +656,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
     if (!task.cancelled) yield* taskIs(n, wordsOf(task), stopped ? "cancelled" : final.failed ? "failed" : "done");
     trace("worked", { task: n, agent: final.id, ms: Date.now() - task.began, cancelled: task.cancelled, failed: final.failed ?? null, toolCalls: final.toolCallCount, findings: findings.slice(0, 300), sequences: store.available });
     // What a cancelled task had done is dropped: the reader asked for something else.
-    if (!stopped) found.push({ task: wordsOf(task), findings: findings || "Nothing came of it." });
+    if (!stopped) found.push({ task: wordsOf(task), findings: findings || "Nothing came of it.", movedOn: readerTurns > task.askedAt });
   }
 
   const orchestrate: Orchestrator = function* (pool) {
@@ -667,6 +682,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
         // The reader first: everything heard since the last turn is one turn, and with it the agent is told what
         // is still being done, so that it can stop a task the reader no longer wants.
         const pieces = heardSince.splice(0);
+        readerTurns++;
         const heard = pieces.map((piece) => piece.text.trim()).filter(Boolean).join(" ");
         // What was handed over with it is the run's from now on, and the agent that talks is told what it was.
         const handed = pieces.flatMap((piece) => piece.attachments ?? []);
@@ -675,14 +691,17 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
         const note = handed.length > 0 ? sharedNote(sources, handed) : "";
         const words = [carried, heard].filter(Boolean).join(" ");
         const said = note && words ? `${note}\n\n${words}` : note || words;
-        const running = [...delegated].filter(([, task]) => !task.cancelled && !task.handingIn).map(([number, task]) => ({ n: number, task: wordsOf(task) }));
+        // Each task still at work, with how long it has been at it and the last step its sub-agent took.
+        const running = [...delegated].filter(([, task]) => !task.cancelled && !task.handingIn).map(([number, task]) => ({
+          n: number, task: wordsOf(task), seconds: Math.round((Date.now() - task.began) / 1000), last: did.get(task.agent.id)?.at(-1) ?? "",
+        }));
         const dropped = yield* turn(pool, pieces[pieces.length - 1]!, running.length > 0 ? render("meeting.turn", { running, said, create: CREATE, update: UPDATE, delete: DELETE }) : said, n);
         carried = dropped ? said : "";
       } else {
         // Nobody is talking and something has come back: the agent says what came of it. Talked over while it was
         // still being written, it waits its turn again.
         const done = found.shift()!;
-        if (yield* turn(pool, null, render("meeting.found", done), n)) found.unshift(done);
+        if (yield* turn(pool, null, render("meeting.found", { ...done, sourced: SOURCED }), n)) found.unshift(done);
       }
     }
   };
@@ -691,7 +710,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution): Operati
   const told = sources.map((source) => ({ name: source.manifest.protocol.name, useWhen: source.manifest.protocol.useWhen }));
   trace("open", { stream: stream.address, tools: tools.map((tool) => tool.name), sources: told.map((source) => source.name), warm: session.trunk !== null, sequences: store.available });
   yield* withSpine(
-    { parent: session.trunk ?? undefined, systemPrompt: render("meeting.system", { sources: told, create: CREATE, read: READ, update: UPDATE, delete: DELETE }), ...(tools.length > 0 ? { tools } : {}), enableThinking: false },
+    { parent: session.trunk ?? undefined, systemPrompt: render("meeting.system", { sources: told, sourced: SOURCED, create: CREATE, read: READ, update: UPDATE, delete: DELETE }), ...(tools.length > 0 ? { tools } : {}), enableThinking: false },
     function* (spine) {
       const pool = yield* agentPool({ parent: spine, tools, ...(WITH_TOOLS ? { terminal: report } : {}), pruneOnReturn: true, enableThinking: false, policy, orchestrate });
       trace("closed", { agents: pool.agents.length, failure: pool.failure?.message ?? null, totalTokens: pool.totalTokens });
