@@ -17,6 +17,7 @@ import type { LiveStream } from "@lloyal-labs/live";
 import { createCorpusAbility } from "@lloyal-labs/corpus-ability";
 import { createWebAbility } from "@lloyal-labs/web-ability";
 import { createDocumentsAbility } from "@lloyal-labs/documents-ability";
+import { createMediaAbility } from "@lloyal-labs/media-ability";
 import { config } from "./config.js";
 import { briefs } from "./harness/brief.js";
 import { meetings } from "./harness/meeting.js";   // SPIKE: a spoken turn through a pool (2026-11-28; provisional)
@@ -30,7 +31,7 @@ import { lexiconCommands } from "./voice/commands.js";
 import { formatTranscript } from "./voice/format.js";
 
 /** What is installed: the sources a brief can draw on. Add one with `npx lloyal-ai install`, then list it here. */
-export const abilities = [createCorpusAbility, createWebAbility, createDocumentsAbility];
+export const abilities = [createCorpusAbility, createWebAbility, createDocumentsAbility, createMediaAbility];
 export { config };
 
 /**

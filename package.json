@@ -42,7 +42,6 @@
     "@lloyal-labs/corpus-ability": "file:vendor/lloyal__corpus-3.0.2.tgz",
     "@lloyal-labs/desktop": "^0.4.1",
     "@lloyal-labs/dev-tools": "^0.6.1",
-    "@lloyal-labs/documents-ability": "file:vendor/lloyal__documents-0.3.2.tgz",
     "@lloyal-labs/live": "^0.1.0",
     "@lloyal-labs/lloyal-agents": "^7.3.0",
     "@lloyal-labs/lloyal.node": "^4.2.0",
