@@ -1,5 +1,5 @@
-<% const at = it.running.map((t) => `sub-agent ${t.n}, at work for ${t.seconds} seconds on "${t.task}"${t.last ? `, last step: ${t.last}` : ""}`) %>
+<% const at = it.running.map((t) => `sub-agent ${t.n}, at work for ${t.seconds} seconds on "${t.task}"`) %>
 <%~ [
-  `[For you alone, never said aloud: ${at.join("; ")}. If what they say next changes one of these, call \`${it.update}\` with its number; if it is no longer wanted, \`${it.delete}\`. Anything new is \`${it.create}\`.]`,
+  `[For you alone, never said aloud: ${at.join("; ")}.]`,
   it.said,
 ].join("\n\n") %>
