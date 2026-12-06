@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { captionLines, galleryOf, type CaptionLine } from "../../src/ui/parts/meeting-client.js";
+import { byFirstSeen, captionLines, galleryOf, orbLevel, type CaptionLine } from "../../src/ui/parts/meeting-client.js";
 
 const said = (id: string, participant: string, text: string, final = true): CaptionLine => ({ id, participant, text, final });
 
@@ -52,4 +52,34 @@ test("a gallery is as square as it can be, never taller than wide", () => {
   assert.deepEqual(galleryOf(4), { columns: 2, rows: 2 });
   assert.deepEqual(galleryOf(5), { columns: 3, rows: 2 });
   assert.deepEqual(galleryOf(25), { columns: 5, rows: 5 });
+});
+
+/** The orb followed through `frames` frames of `seconds` each, from `shown`, while the voice holds at `peak`. */
+const followed = (shown: number, peak: number, frames: number, seconds: number): number =>
+  Array.from({ length: frames }).reduce<number>((at) => orbLevel(at, peak, seconds), shown);
+
+test("the orb swells with a voice within a syllable and settles over a breath, not flickering with each sample", () => {
+  assert.equal(orbLevel(0, 0, 1 / 60), 0);
+  assert.ok(followed(0, 1, 6, 1 / 60) > 0.8, "most of the way up a tenth of a second into a loud voice");
+  assert.ok(followed(1, 0, 6, 1 / 60) > 0.6, "most of the way still up a tenth of a second after it stops");
+  assert.ok(followed(1, 0, 60, 1 / 60) < 0.05, "at rest a second after it stops");
+});
+
+test("the orb moves the same whatever the frame rate it is drawn at", () => {
+  assert.ok(Math.abs(followed(0, 0.5, 10, 0.01) - orbLevel(0, 0.5, 0.1)) < 1e-9);
+  assert.ok(Math.abs(followed(0.9, 0.1, 30, 0.01) - followed(0.9, 0.1, 10, 0.03)) < 1e-9);
+});
+
+test("a quiet voice still shows, and nothing louder than full shows more than full", () => {
+  assert.ok(Math.abs(followed(0, 0.25, 600, 1 / 60) - 0.5) < 1e-6);
+  assert.ok(followed(0, 4, 600, 1 / 60) <= 1);
+  assert.equal(orbLevel(0.4, 0, 0), 0.4);
+});
+
+test("a chat shows its messages in the order each first appeared, whatever kind each is", () => {
+  const seen = new Map([["said-1", 10], ["report-1", 20], ["said-2", 30]]);
+  const when = (id: string): number => seen.get(id)!;
+  assert.deepEqual(byFirstSeen([{ id: "said-1" }, { id: "said-2" }, { id: "report-1" }], when).map((m) => m.id), ["said-1", "report-1", "said-2"]);
+  // Two that appeared at the same moment keep the order they were given in.
+  assert.deepEqual(byFirstSeen([{ id: "b" }, { id: "a" }], () => 5).map((m) => m.id), ["b", "a"]);
 });

@@ -15,13 +15,14 @@ import type { Command } from "../../protocol.js";
 import { selectMeeting, type MeetingAgent, type MeetingView } from "../select.js";
 import { AttachButton, AttachmentTray, admittedRoots, dropTarget, useAttachments } from "./attachments.js";
 import { FigureStrip } from "./Figures.js";
+import { Prose } from "./Prose.js";
 import { QuestionField } from "./QuestionField.js";
 import { useJoinAndLeaveTones, useRingback } from "../call-tones.js";
 import { font, inquiryColor } from "../theme.js";
 import { clock, useElapsed } from "./Call.js";
 import {
   BarButton, CallFrame, CameraIcon, ChatIcon, ChatMessage, LeaveButton, MicIcon, PeopleIcon, ShareIcon, SidePanel, Stage,
-  Toolbar, TopStrip, ViewSwitch, captionLines, panelStyle as P, useCamera,
+  Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, panelStyle as P, useCamera,
   type CaptionLine, type Participant, type StageView,
 } from "./meeting-client.js";
 
@@ -29,9 +30,19 @@ import {
 const NAMES: Record<string, string> = { user: "You", agent: "Fieldnote" };
 const nameOf = (participant: string): string => NAMES[participant] ?? participant;
 const DOING: Record<MeetingView["agent"], string> = { joining: "Ringing", listening: "Listening", thinking: "Thinking", speaking: "Speaking" };
+/** The track the agent speaks on. */
+const VOICE = "agent";
+/** How much of the person's voice the agent's orb shows while it listens: enough to see they are heard, less than
+ *  its own voice. */
+const HEARD_SHARE = 0.25;
 const subAgentName = (agent: MeetingAgent): string => `Sub-agent ${agent.task}`;
 /** The sub-agents on the call: the ones still at work. */
 const atWork = (meeting: MeetingView): MeetingAgent[] => meeting.agents.filter((agent) => agent.live);
+
+/** What a sub-agent handed in, as the chat shows it: its notes, with their sources, as that participant's message. */
+interface HandedIn { id: string; who: string; notes: string }
+const handedIn = (meeting: MeetingView | null): HandedIn[] =>
+  (meeting?.agents ?? []).flatMap((agent) => (agent.found ? [{ id: `report-${agent.task}`, who: subAgentName(agent), notes: agent.found }] : []));
 
 /** What the panel docked at the right holds, when it is open: who is on the call (one sub-agent open, perhaps),
  *  or the chat. */
@@ -67,9 +78,13 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   const choose = (task: number): void => setPanel((was) => (was?.of === "people" && was.task === task ? null : { of: "people", task }));
   const toggle = (of: Panel["of"]): void => setPanel((was) => (was?.of === of ? null : of === "people" ? { of, task: null } : { of }));
 
+  const agentDoing = meeting?.agent ?? "joining";
+  // The agent's orb follows its own voice as it sounds here, and the person's, a little, while it listens.
+  const agentLevel = (): number => Math.max(call.voiceLevel(VOICE), agentDoing === "listening" ? call.level * HEARD_SHARE : 0);
+
   const participants: Participant[] = [
     ...(withAgent ? [{
-      key: "agent", name: nameOf("agent"), avatar: <Mark />,
+      key: "agent", name: nameOf("agent"), avatar: <VoiceOrb doing={agentDoing} level={agentLevel} />,
       doing: meeting ? DOING[meeting.agent] : "Calling",
       speaking: meeting?.agent === "speaking", busy: meeting === null || meeting.agent === "thinking" || ringing,
     }] : []),
@@ -83,8 +98,12 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
     })),
   ];
   const lines = captionLines(call.captions);
-  // Lines said while the chat is shut are counted on its button, as a meeting client counts unread messages.
-  const unread = useUnread(lines.length, panel?.of === "chat");
+  const notes = handedIn(meeting);
+  // When each message was first seen, kept here for the whole call, so the chat shows them in the order they came
+  // however often it is opened and shut.
+  const seenAt = useFirstSeen([...lines.map((line) => line.id), ...notes.map((note) => note.id)]);
+  // Messages that came while the chat is shut are counted on its button, as a meeting client counts unread ones.
+  const unread = useUnread(lines.length + notes.length, panel?.of === "chat");
   const status = ringing ? "Ringing…" : call.phase === "starting" || !meeting ? "Connecting…" : `On a call · ${clock(elapsed)}`;
 
   return (
@@ -119,7 +138,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
         </SidePanel>
       ) : panel?.of === "chat" ? (
         <SidePanel title="Meeting chat" onClose={() => setPanel(null)} footer={<ChatComposer call={call} />}>
-          <Chat lines={lines} />
+          <Chat lines={lines} notes={notes} seenAt={seenAt} />
         </SidePanel>
       ) : undefined}
     />
@@ -196,20 +215,25 @@ function AgentRow({ agent, open, onOpen, onStop }: {
 }
 
 /** The call's chat: what was said on it, typed or aloud, one message for each stretch one participant said, by whom
- *  and when, with what they handed over, newest last; it follows the end. */
-function Chat({ lines }: { lines: readonly CaptionLine[] }): ReactElement {
+ *  and when, with what they handed over; and what each sub-agent handed in, its notes as its own message with their
+ *  sources. In the order each first appeared, newest last; it follows the end. */
+function Chat({ lines, notes, seenAt }: { lines: readonly CaptionLine[]; notes: readonly HandedIn[]; seenAt: (id: string) => number }): ReactElement {
   const end = useRef<HTMLDivElement>(null);
-  const at = useFirstSeen(lines.map((line) => line.id));
-  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [lines]);
+  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [lines, notes]);
+  const messages = byFirstSeen([...lines.map((line) => ({ id: line.id, line })), ...notes.map((note) => ({ id: note.id, note }))], seenAt);
   return (
     <>
-      {lines.length === 0 && <p style={P.quiet}>Nothing has been said yet.</p>}
-      {lines.map((line) => (
-        <ChatMessage key={line.id} who={nameOf(line.participant)} at={at(line.id)} saying={!line.final}>
-          {line.text && <span>{line.text}</span>}
-          {line.attachments && <FigureStrip digests={line.attachments.map((root) => root.digest)} />}
+      {messages.length === 0 && <p style={P.quiet}>Nothing has been said yet.</p>}
+      {messages.map((message) => ("line" in message ? (
+        <ChatMessage key={message.id} who={nameOf(message.line.participant)} at={clockAt(seenAt(message.id))} saying={!message.line.final}>
+          {message.line.text && <span>{message.line.text}</span>}
+          {message.line.attachments && <FigureStrip digests={message.line.attachments.map((root) => root.digest)} />}
         </ChatMessage>
-      ))}
+      ) : (
+        <ChatMessage key={message.id} who={message.note.who} at={clockAt(seenAt(message.id))}>
+          <Prose markdown={message.note.notes} />
+        </ChatMessage>
+      )))}
       <div ref={end} />
     </>
   );
@@ -263,12 +287,14 @@ function useUnread(count: number, open: boolean): number {
   return open ? 0 : Math.max(0, count - seen);
 }
 
-/** When each of these was first seen here, as a clock reads it. */
-function useFirstSeen(ids: readonly string[]): (id: string) => string {
+/** When each of these was first seen here. */
+function useFirstSeen(ids: readonly string[]): (id: string) => number {
   const seen = useRef(new Map<string, number>());
   for (const id of ids) if (!seen.current.has(id)) seen.current.set(id, Date.now());
-  return (id) => new Date(seen.current.get(id) ?? Date.now()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return (id) => seen.current.get(id) ?? Date.now();
 }
+/** A moment as a clock reads it. */
+const clockAt = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 /** This app's mark, as the agent's picture: the wordmark's notation on the theme's accent. */
 function Mark({ size = 26 }: { size?: number }): ReactElement {

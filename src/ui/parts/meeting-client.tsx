@@ -96,6 +96,26 @@ export function captionLines(captions: readonly CaptionLine[]): CaptionLine[] {
   return lines;
 }
 
+/** How long the orb takes to follow a voice, in seconds: it swells within a syllable and settles over a breath. */
+const ORB_RISE_SECONDS = 0.05;
+const ORB_FALL_SECONDS = 0.3;
+
+/** How full the orb is drawn, from how full it was `seconds` ago and how loud the voice it follows is now, from 0 to
+ *  1. It rises to a louder voice quickly and falls back slowly, so it moves with speech rather than flickering with
+ *  each sample, and the same whatever the frame rate. It follows the square root of the voice's level, so a quiet
+ *  voice still shows. */
+export function orbLevel(shown: number, peak: number, seconds: number): number {
+  const target = Math.sqrt(Math.min(1, Math.max(0, peak)));
+  const pace = target > shown ? ORB_RISE_SECONDS : ORB_FALL_SECONDS;
+  return target + (shown - target) * Math.exp(-Math.max(0, seconds) / pace);
+}
+
+/** A chat's messages in the order each first appeared, whatever kind each is: `when` says when one was first seen.
+ *  Two seen at the same moment keep the order they were given in. */
+export function byFirstSeen<M extends { id: string }>(messages: readonly M[], when: (id: string) => number): M[] {
+  return messages.map((message, i) => ({ message, i, at: when(message.id) })).sort((a, b) => a.at - b.at || a.i - b.i).map(({ message }) => message);
+}
+
 /** How a gallery of `count` tiles is laid out: as square as it can be, wider than tall. */
 export function galleryOf(count: number): { columns: number; rows: number } {
   const columns = Math.max(1, Math.ceil(Math.sqrt(count)));
@@ -148,6 +168,89 @@ function Video({ stream, mirrored }: { stream: MediaStream; mirrored: boolean })
   }, [stream]);
   return <video ref={ref} autoPlay muted playsInline style={{ ...S.video, ...(mirrored ? S.mirrored : null) }} />;
 }
+
+/** What a voice on the call is doing, as its orb shows it. */
+export type OrbDoing = "joining" | "listening" | "thinking" | "speaking";
+
+/**
+ * A voice's picture on a call, the orb a voice assistant shows while it talks with you: a sphere of the theme's accent
+ * whose colours flow, slowly while it listens and faster while it thinks, that swells and glows with the voice it
+ * follows, and pulses while it joins. `level` says how loud that voice is now, from 0 to 1; the orb reads it each time it draws,
+ * not as state, since it changes faster than a view renders. Where motion is reduced it stays still and only its
+ * glow follows the voice.
+ */
+export function VoiceOrb({ doing, level }: { doing: OrbDoing; level: () => number }): ReactElement {
+  const orb = useRef<HTMLDivElement>(null);
+  const read = useRef(level);
+  useEffect(() => { read.current = level; });
+  useEffect(() => {
+    let frame = 0;
+    let shown = 0;
+    let drawn = "";
+    let last = performance.now();
+    const draw = (now: number): void => {
+      shown = orbLevel(shown, read.current(), (now - last) / 1000);
+      last = now;
+      const next = shown.toFixed(3);
+      if (next !== drawn) orb.current?.style.setProperty("--orb-level", (drawn = next));
+      frame = requestAnimationFrame(draw);
+    };
+    frame = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return (
+    <div ref={orb} className="orb" data-doing={doing} aria-hidden="true">
+      <style>{ORB_CSS}</style>
+      <div className="orb-halo" />
+      <div className="orb-body">
+        <div className="orb-flow" />
+        <div className="orb-cloud orb-cloud-light" />
+        <div className="orb-cloud orb-cloud-warm" />
+      </div>
+    </div>
+  );
+}
+
+/** The orb's look, in the call's colours: the accent, flowing with a warmer and a cooler turn of itself and clouds
+ *  of it lightened toward the call's text, which brighten where they cross. The turns are the accent's own hue moved
+ *  each way, so any accent flows in its neighbours. It is a third of the tile it stands in, and never larger than
+ *  a glance needs. */
+const ORB_CSS = `
+  .orb { --orb-level: 0; --orb-accent: ${ACCENT}; --orb-text: ${THEME.text};
+    --orb-warm: oklch(from var(--orb-accent) calc(l + .06) c calc(h + 42));
+    --orb-cool: oklch(from var(--orb-accent) l c calc(h - 48));
+    --orb-light: color-mix(in oklch, var(--orb-accent) 45%, var(--orb-text));
+    position: relative; height: 32%; max-height: 220px; aspect-ratio: 1; }
+  .orb-halo { position: absolute; inset: -22%; border-radius: 50%; filter: blur(18px);
+    background: radial-gradient(circle, color-mix(in oklch, var(--orb-warm) 55%, transparent) 0%, color-mix(in oklch, var(--orb-accent) 20%, transparent) 45%, transparent 70%);
+    opacity: calc(.45 + var(--orb-level) * .55); transform: scale(calc(.9 + var(--orb-level) * .55)); }
+  .orb-body { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; isolation: isolate; background: var(--orb-accent);
+    box-shadow: inset 0 0 14px color-mix(in oklch, var(--orb-text) 30%, transparent);
+    transform: scale(calc(1 + var(--orb-level) * .16)); }
+  .orb-flow { position: absolute; inset: -30%; filter: blur(16px); animation: orb-turn 14s linear infinite;
+    background: conic-gradient(var(--orb-accent), var(--orb-warm), var(--orb-light), var(--orb-cool), var(--orb-accent), var(--orb-warm), var(--orb-accent)); }
+  .orb-cloud { position: absolute; width: 75%; height: 75%; left: 12%; top: 12%; border-radius: 50%; filter: blur(14px); mix-blend-mode: screen; }
+  .orb-cloud-light { background: radial-gradient(circle, var(--orb-light) 0%, transparent 62%); animation: orb-drift-light 9s ease-in-out infinite; }
+  .orb-cloud-warm { background: radial-gradient(circle, var(--orb-warm) 0%, transparent 60%); animation: orb-drift-warm 13s ease-in-out infinite; }
+  .orb[data-doing="joining"] { animation: orb-ring 1.4s ease-in-out infinite; }
+  .orb[data-doing="listening"] { animation: orb-breathe 5s ease-in-out infinite; }
+  .orb[data-doing="thinking"] { animation: orb-breathe 2.4s ease-in-out infinite; }
+  .orb[data-doing="thinking"] .orb-flow { animation-duration: 3.5s; }
+  .orb[data-doing="thinking"] .orb-cloud-light { animation-duration: 3s; }
+  .orb[data-doing="thinking"] .orb-cloud-warm { animation-duration: 4.5s; }
+  .orb[data-doing="speaking"] .orb-flow { animation-duration: 6s; }
+  .orb[data-doing="speaking"] .orb-cloud-light { animation-duration: 4s; }
+  .orb[data-doing="speaking"] .orb-cloud-warm { animation-duration: 6s; }
+  @keyframes orb-turn { to { transform: rotate(1turn); } }
+  @keyframes orb-drift-light { 0%, 100% { transform: translate(-28%, -22%) scale(.9); } 33% { transform: translate(30%, -8%) scale(1.1); } 66% { transform: translate(4%, 30%) scale(.95); } }
+  @keyframes orb-drift-warm { 0%, 100% { transform: translate(28%, 26%) scale(1); } 50% { transform: translate(-26%, 6%) scale(1.15); } }
+  @keyframes orb-breathe { 50% { transform: scale(.95); } }
+  @keyframes orb-ring { 50% { transform: scale(.88); opacity: .7; } }
+  @media (prefers-reduced-motion: reduce) {
+    .orb, .orb-flow, .orb-cloud { animation: none !important; }
+    .orb-body, .orb-halo { transform: none; }
+  }
+`;
 
 /** A microphone, struck through when it is off. */
 export function MicIcon({ off = false, size = 16 }: { off?: boolean; size?: number }): ReactElement {
