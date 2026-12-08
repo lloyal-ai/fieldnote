@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { byFirstSeen, captionLines, galleryOf, orbLevel, type CaptionLine } from "../../src/ui/parts/meeting-client.js";
+import { announcement, byFirstSeen, callKey, captionLines, galleryOf, orbLevel, type CallHeard, type CaptionLine } from "../../src/ui/parts/meeting-client.js";
 
 const said = (id: string, participant: string, text: string, final = true): CaptionLine => ({ id, participant, text, final });
 
@@ -82,4 +82,44 @@ test("a chat shows its messages in the order each first appeared, whatever kind 
   assert.deepEqual(byFirstSeen([{ id: "said-1" }, { id: "said-2" }, { id: "report-1" }], when).map((m) => m.id), ["said-1", "report-1", "said-2"]);
   // Two that appeared at the same moment keep the order they were given in.
   assert.deepEqual(byFirstSeen([{ id: "b" }, { id: "a" }], () => 5).map((m) => m.id), ["b", "a"]);
+});
+
+/** A key as the call is handed it, with no modifier held unless one is named. */
+const press = (key: string, held: Partial<Record<"metaKey" | "ctrlKey" | "altKey", boolean>> = {}) => ({ key, metaKey: false, ctrlKey: false, altKey: false, ...held });
+const free = { typing: false, onControl: false };
+
+test("the call's keys: M, V, C and P whatever their case, Escape, and Space to talk", () => {
+  assert.deepEqual(["m", "M", "v", "c", "p", "Escape", " "].map((key) => callKey(press(key), free)), ["mute", "mute", "video", "chat", "people", "close", "talk"]);
+  assert.equal(callKey(press("x"), free), null);
+  assert.equal(callKey(press("Enter"), free), null);
+});
+
+test("a key is the page's while the person types, and with a modifier held, so the page's own shortcuts stand", () => {
+  assert.equal(callKey(press("m"), { typing: true, onControl: false }), null);
+  assert.equal(callKey(press(" "), { typing: true, onControl: false }), null);
+  assert.equal(callKey(press("Escape"), { typing: true, onControl: false }), null);
+  for (const held of ["metaKey", "ctrlKey", "altKey"] as const) assert.equal(callKey(press("c", { [held]: true }), free), null, held);
+});
+
+test("Space presses a control the keyboard is on, and talks everywhere else; the letters work on a control too", () => {
+  assert.equal(callKey(press(" "), { typing: false, onControl: true }), null);
+  assert.equal(callKey(press("m"), { typing: false, onControl: true }), "mute");
+});
+
+const heard = (over: Partial<CallHeard> = {}): CallHeard => ({ connected: true, muted: false, cameraOn: true, present: [], messages: [], ...over });
+
+test("a screen reader is told who picked up, the person muted or heard, and their camera, as each changes", () => {
+  assert.equal(announcement(heard({ connected: false }), heard()), "Connected.");
+  assert.equal(announcement(heard(), heard({ muted: true })), "Muted.");
+  assert.equal(announcement(heard({ muted: true }), heard()), "Unmuted.");
+  assert.equal(announcement(heard(), heard({ cameraOn: false })), "Camera off.");
+  assert.equal(announcement(heard(), heard()), "", "nothing changed, nothing said");
+});
+
+test("a screen reader is told who joins, who leaves, and who wrote in the chat, once each", () => {
+  const one = heard({ present: ["Sub-agent 1"] });
+  assert.equal(announcement(heard(), one), "Sub-agent 1 joined.");
+  const done = heard({ messages: [{ id: "report-1", who: "Sub-agent 1" }] });
+  assert.equal(announcement(one, done), "Sub-agent 1 left. Sub-agent 1 wrote in the chat.");
+  assert.equal(announcement(done, done), "", "a message already told is not told again");
 });

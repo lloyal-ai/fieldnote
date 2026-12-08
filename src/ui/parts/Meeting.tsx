@@ -5,8 +5,11 @@
  * muted and leaves when it is done, with a short tone each way. The agent is shown large with the others in a strip
  * above it, or everyone alike in a gallery. The toolbar mutes the person, turns their camera on and off, opens the
  * participants (with each sub-agent's work and what it found) or the chat (what was said, and a composer with this
- * app's attachments) in a panel docked at the right, and ends the call. The parts are the meeting client's; this
- * file says what this app puts in them.
+ * app's attachments) in a panel docked at the right, and ends the call. M mutes and unmutes, V turns the camera on
+ * and off, C and P open and close the chat and the participants, Escape closes the panel, and holding Space while
+ * muted lets the person talk until they let go. A screen reader is told who picked up, when the person is muted or
+ * heard, who joins and leaves, and who wrote in the chat. The parts are the meeting client's; this file says what
+ * this app puts in them.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactElement } from "react";
 import { useProjection, useSend } from "@lloyal-labs/ui";
@@ -22,7 +25,7 @@ import { font, inquiryColor } from "../theme.js";
 import { clock, useElapsed } from "./Call.js";
 import {
   BarButton, CallFrame, CameraIcon, ChatIcon, ChatMessage, LeaveButton, MicIcon, PeopleIcon, ShareIcon, SidePanel, Stage,
-  Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, panelStyle as P, useCamera,
+  Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, panelStyle as P, useAnnouncement, useCallKeys, useCamera,
   type CaptionLine, type Participant, type StageView,
 } from "./meeting-client.js";
 
@@ -105,9 +108,35 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   // Messages that came while the chat is shut are counted on its button, as a meeting client counts unread ones.
   const unread = useUnread(lines.length + notes.length, panel?.of === "chat");
   const status = ringing ? "Ringing…" : call.phase === "starting" || !meeting ? "Connecting…" : `On a call · ${clock(elapsed)}`;
+  // What the toolbar shows: nobody is muted while the call rings, since nobody is heard yet.
+  const muted = !ringing && call.muted;
+  const cameraLocked = camera.refused !== null && cameraOn;
+
+  // The call's keys do what the toolbar's buttons do, and Space held while muted lets the person talk until they let
+  // go. Nothing is done while the call rings that the toolbar would not do.
+  const talking = useRef(false);
+  useCallKeys({
+    mute: () => { if (!ringing) call.mute(!call.muted); },
+    video: () => { if (!cameraLocked) setCameraOn((on) => !on); },
+    chat: () => toggle("chat"),
+    people: () => toggle("people"),
+    close: () => setPanel(null),
+    talk: (down) => {
+      if (down && !ringing && call.muted) { talking.current = true; call.mute(false); }
+      if (!down && talking.current) { talking.current = false; call.mute(true); }
+    },
+  });
+  const announced = useAnnouncement({
+    connected: meeting !== null && !ringing,
+    muted,
+    cameraOn,
+    present: working.map(subAgentName),
+    messages: notes.map((note) => ({ id: note.id, who: note.who })),
+  });
 
   return (
     <CallFrame
+      announce={announced}
       top={<TopStrip left={<>{(ringing || !meeting) && <span className="fn-lamp" style={P.lamp} />}{status}</>} right={<ViewSwitch view={view} onView={setView} />} />}
       stage={
         <Stage participants={participants} view={view} featured={withAgent ? "agent" : "user"} />
@@ -116,20 +145,27 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
         <Toolbar
           own={<>
             <BarButton
-              icon={<MicIcon off={!ringing && call.muted} size={18} />} label={!ringing && call.muted ? "Unmute" : "Mute"}
+              icon={<MicIcon off={muted} size={18} />} label={muted ? "Unmute" : "Mute"} shortcut="M"
+              title={muted ? "Unmute (M) · Hold Space to talk" : undefined}
               disabled={ringing} onPress={() => call.mute(!call.muted)}
             />
             <BarButton
-              icon={<CameraIcon off={!cameraOn || camera.stream === null} />} label={cameraOn ? "Stop Video" : "Start Video"}
-              disabled={camera.refused !== null && cameraOn} title={camera.refused ?? undefined} onPress={() => setCameraOn((on) => !on)}
+              icon={<CameraIcon off={!cameraOn || camera.stream === null} />} label={cameraOn ? "Stop Video" : "Start Video"} shortcut="V"
+              disabled={cameraLocked} title={camera.refused ?? undefined} onPress={() => setCameraOn((on) => !on)}
             />
           </>}
           call={<>
-            <BarButton icon={<PeopleIcon />} label="Participants" badge={participants.length} on={panel?.of === "people"} onPress={() => toggle("people")} />
-            <BarButton icon={<ChatIcon />} label="Chat" badge={unread} on={panel?.of === "chat"} onPress={() => toggle("chat")} />
+            <BarButton
+              icon={<PeopleIcon />} label="Participants" badge={participants.length} shortcut="P" name={`Participants, ${participants.length}`}
+              on={panel?.of === "people"} onPress={() => toggle("people")}
+            />
+            <BarButton
+              icon={<ChatIcon />} label="Chat" badge={unread} shortcut="C" name={unread > 0 ? `Chat, ${unread} unread` : undefined}
+              on={panel?.of === "chat"} onPress={() => toggle("chat")}
+            />
             <BarButton icon={<ShareIcon />} label="Share Screen" disabled title="Sharing your screen comes next" />
           </>}
-          leave={<LeaveButton label={`End · ${clock(elapsed)}`} title="End the call" onPress={call.stop} />}
+          leave={<LeaveButton label={`End · ${clock(elapsed)}`} name="End call" title="End the call" onPress={call.stop} />}
         />
       }
       panel={panel?.of === "people" ? (
@@ -198,7 +234,7 @@ function AgentRow({ agent, open, onOpen, onStop }: {
         <span style={P.quiet}>{agent.verb}</span>
         <span style={{ flex: 1 }} />
         {agent.live && agent.id !== null && (
-          <button type="button" style={P.button} title="Stop this sub-agent" onClick={(e) => { e.stopPropagation(); onStop(agent.id!); }}>Stop</button>
+          <button type="button" style={P.button} title="Stop this sub-agent" aria-label={`Stop ${subAgentName(agent)}`} onClick={(e) => { e.stopPropagation(); onStop(agent.id!); }}>Stop</button>
         )}
       </div>
       {open && (

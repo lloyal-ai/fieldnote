@@ -4,7 +4,8 @@
  * the participants or the chat, in a speaker view or a gallery.
  *
  * They know nothing of the app that uses them: who is on the call, what each is doing and what each control does
- * are handed in. They hold no colour of their own either. Every colour is the harness's theme, read from the
+ * are handed in. So is what each of the call's keys does; which keys a call answers is the parts' own, as a meeting
+ * client's are, and a screen reader hears what changes on the call from a status line the frame keeps. They hold no colour of their own either. Every colour is the harness's theme, read from the
  * `--harness-*` register the platform's other parts read, or mixed from it, so they wear whatever theme the
  * harness sets. The stage is the theme's foreground, which gives a light theme the dark call meeting clients have;
  * a panel at the side is the theme's page, as a meeting client's panels follow its app.
@@ -71,6 +72,28 @@ export interface CaptionLine {
 /** The two ways a stage is laid out: one participant large with the others in a strip above, or everyone alike. */
 export type StageView = "speaker" | "gallery";
 
+/** What a key on a call does: mute or unmute, turn the camera on or off, open or close the chat or the
+ *  participants, close the panel that is open, or talk for as long as it is held. */
+export type CallKey = "mute" | "video" | "chat" | "people" | "close" | "talk";
+
+/** The keys a call answers, as a meeting client's: a letter whatever its case, Escape, and Space. */
+export const CALL_KEYS: Readonly<Record<string, CallKey>> = { m: "mute", v: "video", c: "chat", p: "people", Escape: "close", " ": "talk" };
+
+/** The keys that act for as long as they are held, rather than once when pressed. */
+const HELD: ReadonlySet<CallKey> = new Set<CallKey>(["talk"]);
+
+/** What the call knows of the person and the people on it, as far as a screen reader is told when it changes. */
+export interface CallHeard {
+  /** Someone has picked up. */
+  connected: boolean;
+  muted: boolean;
+  cameraOn: boolean;
+  /** Who else is on the call now, by name, besides the person and whoever they called. */
+  present: readonly string[];
+  /** Messages in the chat a screen reader is told of as they arrive, by who wrote them. */
+  messages: readonly { id: string; who: string }[];
+}
+
 // ── Pure derivations ──────────────────────────────────────────────────────────
 
 /** The call's captions as lines: what one participant says before another speaks is one line, however many
@@ -116,6 +139,31 @@ export function byFirstSeen<M extends { id: string }>(messages: readonly M[], wh
   return messages.map((message, i) => ({ message, i, at: when(message.id) })).sort((a, b) => a.at - b.at || a.i - b.i).map(({ message }) => message);
 }
 
+/** What a key pressed on a call does, or null when it is the page's: while typing in a field, with ⌘, Ctrl or Alt
+ *  held, so the page's own shortcuts stand, or Space on a control reached by keyboard, which it presses. */
+export function callKey(press: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean }, at: { typing: boolean; onControl: boolean }): CallKey | null {
+  if (press.metaKey || press.ctrlKey || press.altKey || at.typing) return null;
+  const key = CALL_KEYS[keyName(press.key)] ?? null;
+  return key === "talk" && at.onControl ? null : key;
+}
+/** A key by the name the table knows it by: a letter in lower case, any other key as it is. */
+const keyName = (key: string): string => (key.length === 1 ? key.toLowerCase() : key);
+
+/** What a screen reader is told of a change on the call, from what the call was to what it is: whoever picked up,
+ *  the person muted or heard, their camera, who joined and who left, and who wrote in the chat. Empty when nothing
+ *  it is told of changed. */
+export function announcement(was: CallHeard, now: CallHeard): string {
+  const seen = new Set(was.messages.map((message) => message.id));
+  return [
+    !was.connected && now.connected ? "Connected." : "",
+    was.muted !== now.muted ? (now.muted ? "Muted." : "Unmuted.") : "",
+    was.cameraOn !== now.cameraOn ? (now.cameraOn ? "Camera on." : "Camera off.") : "",
+    ...now.present.filter((name) => !was.present.includes(name)).map((name) => `${name} joined.`),
+    ...was.present.filter((name) => !now.present.includes(name)).map((name) => `${name} left.`),
+    ...now.messages.filter((message) => !seen.has(message.id)).map((message) => `${message.who} wrote in the chat.`),
+  ].filter(Boolean).join(" ");
+}
+
 /** How a gallery of `count` tiles is laid out: as square as it can be, wider than tall. */
 export function galleryOf(count: number): { columns: number; rows: number } {
   const columns = Math.max(1, Math.ceil(Math.sqrt(count)));
@@ -156,6 +204,64 @@ export function useCamera(on: boolean): { stream: MediaStream | null; refused: s
     };
   }, [on]);
   return { stream, refused };
+}
+
+// ── The keys, and what a screen reader hears ──────────────────────────────────
+
+/** What a key's target is, for {@link callKey}: a field being typed in, or a control the keyboard has reached. */
+const TYPING = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+const CONTROL = "button, [role='button'], a[href], summary";
+
+/** The call's keys, while the view holds: each does what `actions` hands it, called with true when it is pressed
+ *  and, for a key that is held, with false when it is let go or the window loses focus. A held key's press and
+ *  release are the call's alone, so Space neither scrolls the page nor presses a control the mouse last chose. */
+export function useCallKeys(actions: Partial<Record<CallKey, (down: boolean) => void>>): void {
+  const latest = useRef(actions);
+  useEffect(() => { latest.current = actions; });
+  useEffect(() => {
+    const held = new Set<CallKey>();
+    const release = (key: CallKey): void => { if (held.delete(key)) latest.current[key]?.(false); };
+    const pressed = (e: globalThis.KeyboardEvent): void => {
+      const target = e.target instanceof Element ? e.target : null;
+      const key = callKey(e, { typing: target?.closest(TYPING) != null, onControl: target?.matches(CONTROL) === true && target.matches(":focus-visible") });
+      if (!key || !latest.current[key]) return;
+      if (HELD.has(key)) { e.preventDefault(); e.stopPropagation(); }
+      if (e.repeat || held.has(key)) return;
+      if (HELD.has(key)) held.add(key);
+      latest.current[key]?.(true);
+    };
+    const letGo = (e: globalThis.KeyboardEvent): void => {
+      const key = CALL_KEYS[keyName(e.key)];
+      if (!key || !held.has(key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      release(key);
+    };
+    const away = (): void => { for (const key of [...held]) release(key); };
+    window.addEventListener("keydown", pressed, true);
+    window.addEventListener("keyup", letGo, true);
+    window.addEventListener("blur", away);
+    return () => {
+      away();
+      window.removeEventListener("keydown", pressed, true);
+      window.removeEventListener("keyup", letGo, true);
+      window.removeEventListener("blur", away);
+    };
+  }, []);
+}
+
+/** What a screen reader is told now: the last change on the call, said once. Nothing at first: what the call is
+ *  when the view opens is on the screen. */
+export function useAnnouncement(now: CallHeard): string {
+  const was = useRef(now);
+  const [said, setSaid] = useState("");
+  const key = JSON.stringify(now);
+  useEffect(() => {
+    const change = announcement(was.current, now);
+    was.current = now;
+    if (change) setSaid(change);
+  }, [key]);
+  return said;
 }
 
 // ── The parts ─────────────────────────────────────────────────────────────────
@@ -312,6 +418,7 @@ export function Tile({ participant: p, size = "full" }: { participant: Participa
   const ring = p.speaking ? THEME.ring : p.chosen ? THEME.text : "transparent";
   return (
     <div
+      className="call-tile"
       style={{ ...S.tile, outlineColor: ring, ...(p.speaking ? S.speaking : null), ...(choosable ? S.choosable : null) }}
       {...(choosable ? { role: "button", tabIndex: 0, title: `Show what ${p.name} is doing`, onClick: p.onChoose, onKeyDown: (e: KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") p.onChoose?.(); } } : {})}
     >
@@ -374,8 +481,10 @@ export function ChatMessage({ who, at, saying = false, children }: { who: string
   );
 }
 
-/** A control on the toolbar: an icon over its label, lit while `on`, and dimmed when it cannot be used. */
-export function BarButton({ icon, label, onPress, on = false, disabled = false, title, badge }: {
+/** A control on the toolbar: an icon over its label, lit while `on`, and dimmed when it cannot be used. Its key,
+ *  when it has one, is in its tooltip and told to a screen reader; `name` is what a screen reader calls it, when its
+ *  label and badge alone would not say enough, and begins with the label. */
+export function BarButton({ icon, label, onPress, on = false, disabled = false, title, badge, shortcut, name }: {
   icon: ReactNode;
   label: string;
   onPress?: () => void;
@@ -383,6 +492,8 @@ export function BarButton({ icon, label, onPress, on = false, disabled = false, 
   disabled?: boolean;
   title?: string;
   badge?: number;
+  shortcut?: string;
+  name?: string;
 }): ReactElement {
   return (
     <button
@@ -390,10 +501,12 @@ export function BarButton({ icon, label, onPress, on = false, disabled = false, 
       style={{ ...S.barButton, ...(on ? S.barButtonOn : null), ...(disabled ? S.barButtonOff : null) }}
       disabled={disabled}
       aria-pressed={on}
-      title={title ?? label}
+      aria-label={name}
+      aria-keyshortcuts={shortcut}
+      title={title ?? (shortcut ? `${label} (${shortcut})` : label)}
       onClick={onPress}
     >
-      <span style={S.barIcon}>{icon}{badge !== undefined && badge > 0 && <span style={S.badge}>{badge}</span>}</span>
+      <span style={S.barIcon}>{icon}{badge !== undefined && badge > 0 && <span style={S.badge} aria-hidden="true">{badge}</span>}</span>
       <span>{label}</span>
     </button>
   );
@@ -410,9 +523,10 @@ export function Toolbar({ own, call, leave }: { own: ReactNode; call: ReactNode;
   );
 }
 
-/** Leaving the call, with how long it has been on. */
-export function LeaveButton({ label, onPress, title }: { label: string; onPress: () => void; title?: string }): ReactElement {
-  return <button type="button" style={S.leave} title={title ?? label} onClick={onPress}>{label}</button>;
+/** Leaving the call, with how long it has been on. `name` is what a screen reader calls it, which holds still while
+ *  the label's clock runs, and begins as the label does. */
+export function LeaveButton({ label, onPress, title, name }: { label: string; onPress: () => void; title?: string; name?: string }): ReactElement {
+  return <button type="button" style={S.leave} title={title ?? label} aria-label={name} onClick={onPress}>{label}</button>;
 }
 
 /** A strip along the top of the stage: what the call is doing at the left, and its own controls at the right. */
@@ -449,10 +563,13 @@ export function SidePanel({ title, onClose, footer, children }: {
   );
 }
 
-/** The whole of a call: the top strip and the stage over the toolbar, with the panel beside them when it is open. */
-export function CallFrame({ top, stage, toolbar, panel }: { top: ReactNode; stage: ReactNode; toolbar: ReactNode; panel?: ReactNode }): ReactElement {
+/** The whole of a call: the top strip and the stage over the toolbar, with the panel beside them when it is open,
+ *  and a status line a screen reader is told `announce` on, which nobody sees. */
+export function CallFrame({ top, stage, toolbar, panel, announce = "" }: { top: ReactNode; stage: ReactNode; toolbar: ReactNode; panel?: ReactNode; announce?: string }): ReactElement {
   return (
     <section style={S.frame} aria-label="call">
+      <style>{CALL_CSS}</style>
+      <div role="status" style={S.spokenOnly}>{announce}</div>
       <div style={S.column}>
         {top}
         {stage}
@@ -462,6 +579,12 @@ export function CallFrame({ top, stage, toolbar, panel }: { top: ReactNode; stag
     </section>
   );
 }
+
+/** The call's own styles: a tile the keyboard has reached is ringed, dashed, so it is not taken for one speaking or
+ *  one chosen. */
+const CALL_CSS = `
+  .call-tile:focus-visible { outline-color: ${THEME.text} !important; outline-style: dashed !important; }
+`;
 
 /** The panel's own register, the page's: rows, a quiet line, and a heading, for whatever the app puts in it. */
 export const panelStyle = {
@@ -545,4 +668,6 @@ const S: Record<string, CSSProperties> = {
   panelClose: { font: `400 20px/1 ${FONT}`, color: MUTED, background: "transparent", border: 0, cursor: "pointer", padding: "0 4px" },
   panelBody: { flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 12 },
   panelFoot: { flex: "none", borderTop: `1px solid ${RULE}`, padding: "10px 12px 12px" },
+  /** Read by a screen reader, and seen by nobody. */
+  spokenOnly: { position: "absolute", width: 1, height: 1, margin: -1, padding: 0, border: 0, overflow: "hidden", clipPath: "inset(50%)", whiteSpace: "nowrap" },
 };
