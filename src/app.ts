@@ -88,9 +88,9 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   const video = yield* useVideoCommands({ wire, config: runner.config, ...words });   // an attached video, composed from its frames and soundtrack
   // A live stream the view opens: the speech service speaks what it is asked to, and what the view's microphone
   // hears is said back as it is heard.
-  // SPIKE: with LLOYAL_SPIKE_MEETING set, a stream the reader is heard on is a meeting; inert without it.
-  const join = process.env.LLOYAL_SPIKE_MEETING ? meetings({ run, session }) : process.env.LLOYAL_DEV ? traceCall : undefined;
-  const live = yield* useLiveCommands({ wire, ...words, ...(join ? { join } : {}) });
+  // In development, a stream the reader is heard on is a meeting, recorded to the session trace.
+  const join = runner.dev ? meetings({ run, session }) : undefined;
+  const live = yield* useLiveCommands({ wire, ...words, ...(join ? { join } : {}), ...(runner.dev ? { retain: "always" as const } : {}) });
   const library = yield* openLibrary(() => runner.config().sources.outputDir, { events, registry, wire, run, abilities });
   const brief = briefs({ session, library, run, wire, config: runner.config, research });   // hand it another planner or writer here
   yield* wire.send({ type: "weights:done" });   // ready: the model is resident and the abilities are enabled
@@ -104,22 +104,6 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   if (runner.initialQuery) yield* brief.submit(runner.initialQuery);
   yield* serveCommands<Command>(commands, [brief, library, voice, video, live, lexiconCommands({ wire, lexicon }), settings({ runner, registry, store, wire, abilities, config })],
     serveDefaults({ wire, run, abandon: brief.abortRun }));
-}
-
-/** In development, a call's record goes to the log: a track joining, ending or being hushed as it does, and what
- *  was heard or spoken with how far behind its own sound it was said, the engine's clock now against when the
- *  track started and where on it the fact ends. How far the view has played is left out: it comes as every piece
- *  sounds. */
-function* traceCall(stream: LiveStream): Operation<void> {
-  for (const fact of yield* each(stream.facts)) {
-    if (fact.type === "track" || fact.type === "end" || fact.type === "hushed") console.error(`[live] ${stream.address} ${fact.type} ${fact.track}`);
-    else if (fact.type !== "played") {
-      const track = stream.tracks.get(fact.track);
-      const behindMs = track ? Math.round(Date.now() - (track.startedAt + (fact.endSample / track.sampleRate) * 1000)) : null;
-      console.error(`[live] ${stream.address} ${fact.type} ${fact.track} ${fact.startSample}..${fact.endSample} behind=${behindMs}ms ${JSON.stringify(fact.text)}`);
-    }
-    yield* each.next();
-  }
 }
 
 /** A terminal with nobody at it: one question, no plan review, and the brief's outcome is the exit code. */

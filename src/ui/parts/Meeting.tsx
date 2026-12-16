@@ -66,7 +66,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   // let through at that moment, as it is on any call.
   const ringing = meeting?.ringing ?? false;
   const { mute } = call;
-  useEffect(() => { mute(ringing); }, [ringing, mute]);
+  useEffect(() => { mute(ringing, "ringing"); }, [ringing, mute]);
   useRingback(ringing);
   // A sub-agent joining the call or leaving it is heard, as on any call.
   const working = meeting ? atWork(meeting) : [];
@@ -116,14 +116,14 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   // go. Nothing is done while the call rings that the toolbar would not do.
   const talking = useRef(false);
   useCallKeys({
-    mute: () => { if (!ringing) call.mute(!call.muted); },
+    mute: () => { if (!ringing) call.mute(!call.muted, "shortcut"); },
     video: () => { if (!cameraLocked) setCameraOn((on) => !on); },
     chat: () => toggle("chat"),
     people: () => toggle("people"),
     close: () => setPanel(null),
     talk: (down) => {
-      if (down && !ringing && call.muted) { talking.current = true; call.mute(false); }
-      if (!down && talking.current) { talking.current = false; call.mute(true); }
+      if (down && !ringing && call.muted) { talking.current = true; call.mute(false, "hold"); }
+      if (!down && talking.current) { talking.current = false; call.mute(true, "hold"); }
     },
   });
   const announced = useAnnouncement({
@@ -147,7 +147,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
             <BarButton
               icon={<MicIcon off={muted} size={18} />} label={muted ? "Unmute" : "Mute"} shortcut="M"
               title={muted ? "Unmute (M) · Hold Space to talk" : undefined}
-              disabled={ringing} onPress={() => call.mute(!call.muted)}
+              disabled={ringing} onPress={() => call.mute(!call.muted, "button")}
             />
             <BarButton
               icon={<CameraIcon off={!cameraOn || camera.stream === null} />} label={cameraOn ? "Stop Video" : "Start Video"} shortcut="V"
