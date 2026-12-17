@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-11-29; provisional, not for commit): the policy of a meeting's pool.
+ * the policy of a meeting's pool.
  *
  * A meeting is not research. Its pool holds two kinds of agent for as long as the call lasts: the one that talks,
  * whose turns are short and must always be answered, and the sub-agents a task was delegated to, which run for as

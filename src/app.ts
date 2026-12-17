@@ -21,7 +21,7 @@ import { createMediaAbility } from "@lloyal-labs/media-ability";
 import { createConversationAbility } from "@lloyal-labs/conversation-ability";
 import { config } from "./config.js";
 import { briefs } from "./harness/brief.js";
-import { meetings } from "./harness/meeting.js";   // SPIKE: a spoken turn through a pool (2026-11-28; provisional)
+import { meetings } from "./harness/meeting.js";   // a spoken turn through a pool (2026-11-28; provisional)
 import { openLibrary } from "./harness/library.js";
 import type { Command, WorkflowEvent } from "./protocol.js";
 import { HarnessExit } from "./protocol.js";

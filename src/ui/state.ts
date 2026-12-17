@@ -102,7 +102,7 @@ export interface SessionState {
   /** The reader's own words for transcription, whole, as the host last said them. A session fact, not
    *  document state: the list survives every brief and edit. Empty until the host speaks. */
   lexicon: LexiconEntry[];
-  /** SPIKE (2026-11-28; provisional): the meeting in hand. Null when no meeting is on. */
+  /** the meeting in hand. Null when no meeting is on. */
   meeting: MeetingState | null;
 }
 
@@ -184,7 +184,7 @@ export interface AppState {
   runDocId: DocId | null;
 }
 
-/** SPIKE (2026-11-28; provisional): a meeting as the view keeps it. */
+/** a meeting as the view keeps it. */
 export interface MeetingState {
   /** Its agents, as the generic fold keeps them: an agent a task was delegated to keeps a timeline. */
   roster: AgentRoster;

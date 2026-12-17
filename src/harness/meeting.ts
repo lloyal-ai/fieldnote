@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-11-29; provisional, not for commit): a spoken turn through a pool, on a live stream.
+ * a spoken turn through a pool, on a live stream.
  *
  * The app is handed each live stream that opens (`join`). One that the reader is heard on becomes a meeting: one
  * operation under the app's execution owner, holding one pool for as long as the stream is open. Its orchestrator

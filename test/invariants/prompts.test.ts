@@ -24,21 +24,21 @@ const systemFiles = fs.readdirSync(DIR).filter((f) => f.endsWith(".system.eta"))
 const INPUTS: Record<string, Record<string, unknown>> = {
   "answer.system": {},
   "clarify": { questions: ["one?", "two?"] },
-  "meeting.system": { conversation: "how the conversation ability holds a call" },   // SPIKE: who the agent that talks is, told with its first turn kept (2026-11-28; provisional)
-  "meeting.found": { task: "T", findings: "what came of it", movedOn: false },   // SPIKE
-  "meeting.task": { tool: "report" },   // SPIKE
-  "meeting.asked": { task: "T", words: "what the reader said" },   // SPIKE: a task, with the reader's own words
-  "meeting.turn": { running: [{ n: 1, task: "T", seconds: 40 }], said: "what the reader said" },   // SPIKE
-  "meeting.update": { change: "also describe each figure" },   // SPIKE: a change to a task, as its sub-agent reads it
-  "meeting.greeting": {},   // SPIKE: what the agent is told as it picks up
-  "meeting.recovery": { budget: 120, tool: "report" },   // SPIKE: a sub-agent whose work is over hands in
-  "meeting.nudge-wind-up": { reason: "context", terminal: "report", words: 120 },   // SPIKE
-  "meeting.nudge-not-yours": { tool: "web_search", create: "create_task" },   // SPIKE
-  "meeting.nudge-note": { create: "create_task" },   // SPIKE
-  "meeting.nudge-your-task": { terminal: "report" },   // SPIKE
-  "meeting.shared": { described: "Report — 12 pages", unopened: 1 },   // SPIKE: what the reader handed over in the chat
-  "meeting.nudge-look-first": { terminal: "report" },   // SPIKE
-  "meeting.nudge-read-once": {},   // SPIKE: the agent that talks reads where work stands once a turn
+  "meeting.system": { conversation: "how the conversation ability holds a call" },   // who the agent that talks is, told with its first turn kept (2026-11-28; provisional)
+  "meeting.found": { task: "T", findings: "what came of it", movedOn: false },
+  "meeting.task": { tool: "report" },
+  "meeting.asked": { task: "T", words: "what the reader said" },   // a task, with the reader's own words
+  "meeting.turn": { running: [{ n: 1, task: "T", seconds: 40 }], said: "what the reader said" },
+  "meeting.update": { change: "also describe each figure" },   // a change to a task, as its sub-agent reads it
+  "meeting.greeting": {},   // what the agent is told as it picks up
+  "meeting.recovery": { budget: 120, tool: "report" },   // a sub-agent whose work is over hands in
+  "meeting.nudge-wind-up": { reason: "context", terminal: "report", words: 120 },
+  "meeting.nudge-not-yours": { tool: "web_search", create: "create_task" },
+  "meeting.nudge-note": { create: "create_task" },
+  "meeting.nudge-your-task": { terminal: "report" },
+  "meeting.shared": { described: "Report — 12 pages", unopened: 1 },   // what the reader handed over in the chat
+  "meeting.nudge-look-first": { terminal: "report" },
+  "meeting.nudge-read-once": {},   // the agent that talks reads where work stands once a turn
   "inquiry.system": { preamble: "the source's preamble", takesSources: true, writesTheAnswer: false, tool: "report" },
   "plan": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [{ name: "web", useWhen: "for the web", toc: null }], coverage: null },
   "plan-flat": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [], coverage: null },
@@ -61,7 +61,7 @@ test("every prompt renders from its declared input, and reads no key the input d
   }
 });
 
-// SPIKE: a turn taken while sub-agents work says who is at work, by number, so a change to one can name it. How to
+// a turn taken while sub-agents work says who is at work, by number, so a change to one can name it. How to
 // change, end or add to work is the conversation ability's skill, said once; said again at every turn, it read as
 // a nudge to call a tool on whatever came next.
 test("a turn taken while sub-agents work names each one at work and how long, and no tool", () => {
@@ -76,7 +76,7 @@ test("a change to a task reaches its sub-agent as the change, to carry on with",
   assert.ok(out.includes("also describe each figure"));
 });
 
-// SPIKE: what the reader hands over in a call's chat is named to the agent that talks, so a task it hands on can name it.
+// what the reader hands over in a call's chat is named to the agent that talks, so a task it hands on can name it.
 test("something handed over in a call is told to the agent as the source that reads it describes it, with how many things nothing can open", () => {
   const both = render("meeting.shared", { described: "Report — 12 pages\nMinutes — 3 pages", unopened: 2 }, { onMissing: strict });
   assert.ok(both.includes("Report — 12 pages\nMinutes — 3 pages"), "each readable thing, as its source describes it");
@@ -90,7 +90,7 @@ test("something handed over in a call is told to the agent as the source that re
   assert.ok(one.includes("its sound not transcribed\nWhoever you hand a task about it to"), one);
 });
 
-// SPIKE: what the agent that talks is told, by what it is given.
+// what the agent that talks is told, by what it is given.
 test("a finding brings the talk back to what was asked only when the talk has moved on since", () => {
   const moved = render("meeting.found", { task: "T", findings: "F", movedOn: true }, { onMissing: strict });
   const still = render("meeting.found", { task: "T", findings: "F", movedOn: false }, { onMissing: strict });

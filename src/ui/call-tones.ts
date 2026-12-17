@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-11-29; provisional, not for commit): the tones of a call.
+ * the tones of a call.
  *
  * The ring a caller hears until the call is answered, two quick notes when someone joins the call or leaves it,
  * and the tone of a call that has ended. All are made here in the view, from the audio device alone: none is on a

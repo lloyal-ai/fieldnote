@@ -69,7 +69,7 @@ const SCOPE: Record<WorkflowEvent['type'], Scope> = {
   'video:error': 'ignored', 'video:cancelled': 'ignored',
   // a live stream's conversation with the host belongs to the control that opened it
   'live:capabilities': 'ignored', 'live:opened': 'ignored', 'live:closed': 'ignored', 'live:error': 'ignored',
-  // SPIKE: a meeting's own facts are the session's
+  // a meeting's own facts are the session's
   'meeting:open': 'session', 'meeting:closed': 'session', 'meeting:task': 'session',
   'meeting:participant': 'session',
   'query': 'own', 'doc': 'own', 'doc:active': 'own', 'run:aborted': 'own', 'ui:error': 'own',
@@ -304,7 +304,7 @@ export function reduce(state: AppState, ev: WorkflowEvent): AppState {
   if (scope === 'run') {
     const doc = state.runDocId !== null ? state.documents.get(state.runDocId) : undefined;
     if (!doc) {
-      // SPIKE: with no run, an agent's events are a meeting's when one is on; otherwise a straggler, dropped.
+      // with no run, an agent's events are a meeting's when one is on; otherwise a straggler, dropped.
       const session = meetingAgents(state.session, ev);
       return session === state.session ? state : { ...state, session };
     }
@@ -315,7 +315,7 @@ export function reduce(state: AppState, ev: WorkflowEvent): AppState {
   return state;
 }
 
-// ── SPIKE: a meeting's agents (2026-11-28; provisional, not for commit) ──
+// ── a meeting's agents (2026-11-28; provisional, not for commit) ──
 
 const MEETING_AGENT_EVENTS: ReadonlySet<string> = new Set([
   'agent:spawn', 'agent:produce', 'agent:tool_call', 'agent:tool_retry', 'agent:tool_result',
@@ -374,7 +374,7 @@ function sessionReduce(s: SessionState, ev: WorkflowEvent): SessionState {
     case 'lexicon:state':
       return { ...s, lexicon: ev.entries };
 
-    // SPIKE: a meeting's own facts
+    // a meeting's own facts
     case 'meeting:open':
       return { ...s, meeting: { roster: emptyRoster(), tasks: {}, doing: {} } };
     case 'meeting:closed':

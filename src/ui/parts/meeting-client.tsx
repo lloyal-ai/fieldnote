@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-12-03; provisional, not for commit): the parts of a meeting client, drawn the way people know one.
+ * the parts of a meeting client, drawn the way people know one.
  * Tiles on a stage, a ring on whoever is speaking, a toolbar along the bottom, and a panel docked at the side for
  * the participants or the chat, in a speaker view or a gallery.
  *

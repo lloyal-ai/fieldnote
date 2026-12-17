@@ -183,7 +183,7 @@ const S: Record<string, CSSProperties> = {
   row: {
     display: "flex", alignItems: "center", gap: 12,
     padding: "8px 10px", borderRadius: radius.control, background: color.card2,
-  }, 
+  },
   word: { display: "flex", flexDirection: "column", gap: 2, minWidth: 0 },
   term: { font: `600 13px ${font.ui}` },
   heard: { color: color.dim, fontSize: 12 },

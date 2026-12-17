@@ -17,7 +17,7 @@ import { APP } from "../presentation.js";
 import { DeleteMe } from "./DeleteMe.js";
 import { SettingsDialog } from "./SettingsDialog.js";
 import { CallControl, CallError, onCall, useCall } from "./Call.js";
-import { Meeting } from "./Meeting.js";   // SPIKE: a call takes the canvas
+import { Meeting } from "./Meeting.js";   // a call takes the canvas
 
 /** The mark, the name, a new brief, settings, and the control that puts the panel away.
  *  Collapsed, the name and the library go and the rail keeps the mark and the

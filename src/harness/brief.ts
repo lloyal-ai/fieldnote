@@ -180,8 +180,7 @@ export function briefs(deps: {
       // Everything that touches the model runs in here, under the run, where Stop can reach it. The trunk is
       // trusted only when it holds this brief's thread with every pair closed; anything less is released and
       // rebuilt from the library.
-      //
-      // `waitUntilSettled` is how a call into the model is awaited. A Stop halts this operation at once, but a
+      // // `waitUntilSettled` is how a call into the model is awaited. A Stop halts this operation at once, but a
       // call already inside the model cannot be dropped half way: the halt waits for it to finish before
       // anything it touched is released. Wrap every call on `session` in it.
       const holds = trunkDocId === docId && session.trunk !== null && !session.userSidePending;

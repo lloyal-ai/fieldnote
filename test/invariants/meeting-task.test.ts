@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-12-04; provisional): what a sub-agent of a call is told when it is started. A file the reader shared in
+ * what a sub-agent of a call is told when it is started. A file the reader shared in
  * the chat reaches it through its own prompt, as each source lists what it reads: a document is then named to its
  * tools by the title it is listed under. It is given the skill of the source its task is for, as a research task is,
  * and its task carries what the reader said, in their own words.

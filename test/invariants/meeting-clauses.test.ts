@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-11-29; provisional): where a reply is cut into the clauses it is spoken in. Asked as the meeting
+ * where a reply is cut into the clauses it is spoken in. Asked as the meeting
  * asks it, a token at a time: of the reply so far, with what is being written now at its end.
  */
 import { test } from "node:test";

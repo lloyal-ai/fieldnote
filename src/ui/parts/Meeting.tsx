@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-12-03; provisional, not for commit): a call, taking the canvas the way a meeting client does.
+ * a call, taking the canvas the way a meeting client does.
  *
  * Who is on it: the person, with their camera; the agent they talk to; and each sub-agent at work, which joins
  * muted and leaves when it is done, with a short tone each way. The agent is shown large with the others in a strip

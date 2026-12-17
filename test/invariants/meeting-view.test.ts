@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-11-29; provisional): what the view makes of a meeting's own events. A call rings from the moment the
+ * what the view makes of a meeting's own events. A call rings from the moment the
  * meeting opens until its agent has picked up, and the meeting is what says so. Pure: the real fold and selector.
  */
 import { test } from "node:test";

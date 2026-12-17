@@ -9,7 +9,7 @@ import { useEffect, useState, type CSSProperties, type ReactElement } from "reac
 import { useListening } from "@lloyal-labs/ui";
 import type { Listening } from "@lloyal-labs/ui";
 import pcmWorkletUrl from "@lloyal-labs/ui/pcm-worklet?url&no-inline";
-import { useEndedTone } from "../call-tones.js";   // SPIKE
+import { useEndedTone } from "../call-tones.js";
 import { color, font, radius } from "../theme.js";
 
 /** The view's call. */
@@ -39,7 +39,7 @@ export function useElapsed(running: boolean): number {
 export function CallControl({ busy }: { busy: boolean }): ReactElement | null {
   const call = useCall();
   const calling = onCall(call);
-  // SPIKE: a call that ends says so with a short tone, however it ended.
+  // a call that ends says so with a short tone, however it ended.
   useEndedTone(calling);
   if (call.enabled === false || calling) return null;
   const off = !call.available || busy;

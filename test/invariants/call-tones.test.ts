@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-11-29; provisional): which tone a change in who is on a call asks for. The tones themselves are
+ * which tone a change in who is on a call asks for. The tones themselves are
  * sound, and the ear is their test; what is held here is the rule that picks one.
  */
 import { test } from "node:test";

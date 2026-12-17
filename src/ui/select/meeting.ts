@@ -1,4 +1,4 @@
-/** SPIKE (2026-11-28; provisional, not for commit): a meeting in the person's language. Who is in it and what each
+/** a meeting in the person's language. Who is in it and what each
  *  is doing, every agent a task was delegated to with the steps of its work, and what was said. */
 import type { AgentRuntime, AppState } from "../state.js";
 import type { MeetingDoing, MeetingTaskState } from "../../protocol.js";

@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-11-29; provisional): a meeting's policy answers differently for the agent that talks and for a
+ * a meeting's policy answers differently for the agent that talks and for a
  * sub-agent, which is an agent with a caller. Asked here directly, as the pool asks it: one agent at a time.
  */
 import { test } from "node:test";

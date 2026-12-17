@@ -1,5 +1,5 @@
 /**
- * SPIKE (2026-12-03; provisional): what a meeting client derives from a call before it draws it. Captions are lines
+ * what a meeting client derives from a call before it draws it. Captions are lines
  * by speaker, as its chat shows them, and a gallery is as square as it can be.
  */
 import { test } from "node:test";
