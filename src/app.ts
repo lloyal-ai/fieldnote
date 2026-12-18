@@ -21,7 +21,7 @@ import { createMediaAbility } from "@lloyal-labs/media-ability";
 import { createConversationAbility } from "@lloyal-labs/conversation-ability";
 import { config } from "./config.js";
 import { briefs } from "./harness/brief.js";
-import { meetings } from "./harness/meeting.js";   // a spoken turn through a pool (2026-11-28; provisional)
+import { meetings } from "./harness/meeting.js";   // a spoken turn through a pool
 import { openLibrary } from "./harness/library.js";
 import type { Command, WorkflowEvent } from "./protocol.js";
 import { HarnessExit } from "./protocol.js";
@@ -87,10 +87,9 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   });
   const video = yield* useVideoCommands({ wire, config: runner.config, ...words });   // an attached video, composed from its frames and soundtrack
   // A live stream the view opens: the speech service speaks what it is asked to, and what the view's microphone
-  // hears is said back as it is heard.
-  // In development, a stream the reader is heard on is a meeting, recorded to the session trace.
-  const join = runner.dev ? meetings({ run, session }) : undefined;
-  const live = yield* useLiveCommands({ wire, ...words, ...(join ? { join } : {}), ...(runner.dev ? { retain: "always" as const } : {}) });
+  // hears is said back as it is heard. A stream the reader is heard on is a meeting. In development every stream
+  // is kept, each of its tracks stored as a recording.
+  const live = yield* useLiveCommands({ wire, ...words, join: meetings({ run, session }), ...(runner.dev ? { retain: "always" as const } : {}) });
   const library = yield* openLibrary(() => runner.config().sources.outputDir, { events, registry, wire, run, abilities });
   const brief = briefs({ session, library, run, wire, config: runner.config, research });   // hand it another planner or writer here
   yield* wire.send({ type: "weights:done" });   // ready: the model is resident and the abilities are enabled

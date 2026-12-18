@@ -24,7 +24,7 @@ const systemFiles = fs.readdirSync(DIR).filter((f) => f.endsWith(".system.eta"))
 const INPUTS: Record<string, Record<string, unknown>> = {
   "answer.system": {},
   "clarify": { questions: ["one?", "two?"] },
-  "meeting.system": { conversation: "how the conversation ability holds a call" },   // who the agent that talks is, told with its first turn kept (2026-11-28; provisional)
+  "meeting.system": { conversation: "how the conversation ability holds a call" },   // who the agent that talks is, told with its first turn kept
   "meeting.found": { task: "T", findings: "what came of it", movedOn: false },
   "meeting.task": { tool: "report" },
   "meeting.asked": { task: "T", words: "what the reader said" },   // a task, with the reader's own words

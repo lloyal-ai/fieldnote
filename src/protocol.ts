@@ -211,7 +211,7 @@ export type LibraryEvent =
  *  every brief and edit, and what a view edits is what the next dictation is biased with. */
 export type LexiconEvent = { type: "lexicon:state"; entries: LexiconEntry[] };
 
-// ── a meeting's own facts (2026-11-28; provisional, not for commit) ──
+// ── a meeting's own facts ────────────────────────────────────────
 /** Where a delegated task stands. */
 export type MeetingTaskState = "delegated" | "cancelled" | "done" | "failed";
 /** What a participant of a meeting is doing now, as its tile shows it. An agent is `joining` from the moment the

@@ -315,7 +315,7 @@ export function reduce(state: AppState, ev: WorkflowEvent): AppState {
   return state;
 }
 
-// ── a meeting's agents (2026-11-28; provisional, not for commit) ──
+// ── a meeting's agents ───────────────────────────────────────────
 
 const MEETING_AGENT_EVENTS: ReadonlySet<string> = new Set([
   'agent:spawn', 'agent:produce', 'agent:tool_call', 'agent:tool_retry', 'agent:tool_result',
