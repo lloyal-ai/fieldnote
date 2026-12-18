@@ -57,9 +57,9 @@ test("clarify round-trip: cold bootstrap → split-half answer → pair closed o
   assert.ok(queries.every((q) => q.docId === queries[0].docId), "one docId across every round");
 
   // The trunk, in order, all on ONE handle:
-  // [turn]      round-1 bootstrap — the query paired with the questions
-  // [user]      the dangling answer half, BEFORE the re-plan
-  // [assistant] the findings closing the pair at settle
+  //   [turn]      round-1 bootstrap — the query paired with the questions
+  //   [user]      the dangling answer half, BEFORE the re-plan
+  //   [assistant] the findings closing the pair at settle
   const deltas = warmDeltas(run.trace);
   assert.deepEqual(deltas.map((d) => d.speaker), ["turn", "user", "assistant"]);
   assert.ok(deltas[0].content?.includes("I need to clarify"));

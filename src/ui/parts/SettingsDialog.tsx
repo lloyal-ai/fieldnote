@@ -7,7 +7,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement } from "react";
 import { useProjection, useReadAloud, useSend } from "@lloyal-labs/ui";
 import type { Command } from "../../protocol.js";
-import { selectLexicon } from "../select.js";
+import { selectLexicon, selectVoiceCapabilities } from "../select.js";
 import { color, font, radius, shadow } from "../theme.js";
 
 /** What the reader came to change: a row in the rail, and the section it opens. */
@@ -74,6 +74,7 @@ export function SettingsDialog({ onClose }: { onClose(): void }): ReactElement {
 function Transcription(): ReactElement {
   const send = useSend<Command>();
   const entries = useProjection(selectLexicon);
+  const capabilities = useProjection(selectVoiceCapabilities);
   const [term, setTerm] = useState("");
   const [heard, setHeard] = useState("");
 
@@ -86,19 +87,26 @@ function Transcription(): ReactElement {
     setHeard("");
   };
 
+  const lede = capabilities === null
+    ? "Words your speech recognition should get right. They are suggested to the model, then put right in the text."
+    : capabilities.enabled === false
+      ? "Transcription is not set up for this app."
+      : capabilities.bias === "none"
+        ? "Words your speech recognition should get right. This transcriber cannot be steered with them, but they are still put right in the text."
+        : capabilities.bias === "decode"
+          ? "Words your speech recognition should get right. They are biased at decode time, then put right in the text."
+          : "Words your speech recognition should get right. They are suggested to the model, then put right in the text.";
+
   return (
     <>
-      <p style={S.lede}>
-        Words your speech recognition should get right. They are suggested to the model, then put right in
-        the text.
-      </p>
+      <p style={S.lede}>{lede}</p>
 
       {entries.length === 0 ? (
         <p style={S.empty}>Nothing yet. Add a name, a product, or a piece of jargon.</p>
       ) : (
         <ul style={S.list}>
-          {entries.map((entry) => (
-            <li key={entry.term} style={S.row}>
+          {entries.map((entry, index) => (
+            <li key={`${entry.term}-${index}`} style={S.row}>
               <span style={S.word}>
                 <span style={S.term}>{entry.term}</span>
                 {entry.heardAs !== undefined && entry.heardAs.length > 0 && (

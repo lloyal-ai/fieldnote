@@ -464,3 +464,13 @@ test('a root answer closes the settling pass: the answer shows, not what the set
   assert.equal(selectAnswer(s)?.body, 'FINDINGS AS WRITTEN');
   assert.equal(selectAnswer(s)?.streaming, false);
 });
+
+test("what transcription can do with the reader's words is a session fact, as the host last described it", () => {
+  const steered = { enabled: true, bias: 'decode' };
+  const s = fold([
+    { type: 'voice:capabilities', capabilities: { enabled: true, bias: 'prompt' } } as WorkflowEvent,
+    { type: 'voice:capabilities', capabilities: steered } as WorkflowEvent,
+  ]);
+  assert.deepEqual(s.session.voiceCapabilities, steered);
+  assert.equal(initialState.session.voiceCapabilities, null, 'nothing is known until the host has said');
+});
