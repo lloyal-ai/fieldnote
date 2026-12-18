@@ -302,12 +302,14 @@ export function reduce(state: AppState, ev: WorkflowEvent): AppState {
     return session === state.session ? state : { ...state, session };
   }
   if (scope === 'run') {
-    const doc = state.runDocId !== null ? state.documents.get(state.runDocId) : undefined;
-    if (!doc) {
-      // with no run, an agent's events are a meeting's when one is on; otherwise a straggler, dropped.
+    // While a meeting is on, the run is the meeting's: its agents' events are its own, and a brief parked beneath
+    // the call (a plan or a question waiting for an answer) is left as it was, for after.
+    if (state.session.meeting) {
       const session = meetingAgents(state.session, ev);
       return session === state.session ? state : { ...state, session };
     }
+    const doc = state.runDocId !== null ? state.documents.get(state.runDocId) : undefined;
+    if (!doc) return state; // straggler with no run — dropped
     const next = docReduce(doc, ev);
     const out = next === doc ? state : withDoc(state, doc.id, next, {});
     return ev.type === 'complete' ? { ...out, runDocId: null } : out;
