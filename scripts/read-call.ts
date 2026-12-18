@@ -106,6 +106,8 @@ const header = events.filter((e) => e.type === "prompt:format" && e.role === "sp
 const spine = events.filter((e) => e.type === "spine:fastForward" && e.ts <= started.ts && e.ts >= call.start);
 console.log(header ? String(header.promptText) : "(no spine header recorded)");
 for (const turn of spine) {
+  // The ending this turn's suffix wrote closes the turn before it, ahead of this turn's prompt.
+  if (turn.ending) process.stdout.write(String(turn.ending));
   console.log(String(turn.prompt));
   for (const record of (turn.records as { kind: string; text?: string; resultStr?: string; callId?: string }[] | undefined) ?? []) {
     if (record.kind === "assistant" || record.kind === "probe") process.stdout.write(record.text ?? "");

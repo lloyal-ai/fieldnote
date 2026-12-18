@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Ability } from "@lloyal-labs/rig";
 import type { Attachment } from "@lloyal-labs/media";
-import { taskContent, taskPrompt, taskSeats } from "../../src/harness/meeting.js";
+import { owesEnding, taskContent, taskPrompt, taskSeats } from "../../src/harness/meeting.js";
 
 const paper = { digest: "sha256:" + "a".repeat(64), mediaType: "application/vnd.oci.image.manifest.v1+json", size: 1 } as Attachment;
 
@@ -60,4 +60,16 @@ test("a task follows whichever agent is seated on it: a heal's replacement, seat
   seats.seat("turn-3", 4);
   seats.seat(undefined, 5);
   assert.deepEqual([seats.taskOf(4), seats.taskOf(5)], [undefined, undefined], "an agent spawned under no task's key sits on none");
+});
+
+test("the ending is owed after a turn kept with a cut reply, cleared by a turn kept whole, and kept through a turn not kept", () => {
+  const cases: [owed: boolean, turn: { kept: boolean; cut: boolean }, after: boolean][] = [
+    [false, { kept: true, cut: true }, true],
+    [true, { kept: true, cut: true }, true],
+    [true, { kept: true, cut: false }, false],
+    [false, { kept: true, cut: false }, false],
+    [true, { kept: false, cut: false }, true],
+    [false, { kept: false, cut: false }, false],
+  ];
+  for (const [owed, turn, after] of cases) assert.equal(owesEnding(owed, turn), after, JSON.stringify({ owed, turn }));
 });

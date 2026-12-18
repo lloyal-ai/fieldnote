@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,4 +42,16 @@ test("a turn's prompt starts from the header its own call held, not an earlier o
   assert.equal(ran.status, 0, ran.stderr);
   assert.match(ran.stdout, /THE CALL'S HEADER/);
   assert.doesNotMatch(ran.stdout, /THE BRIEF'S HEADER/);
+});
+
+test("a turn's prompt shows the ending the turn after a cut wrote, where it wrote it: ahead of that turn's prompt", () => {
+  const cut = { traceId: 7, parentTraceId: 3, ts: 13, type: "spine:fastForward", agentId: 7, positionBefore: 10, positionAfter: 20, prompt: "<|im_start|>user\nFIRST<|im_end|>\n<|im_start|>assistant\n", enableThinking: false, records: [{ kind: "assistant", text: "the words kept" }] };
+  const next = { traceId: 8, parentTraceId: 3, ts: 15, type: "spine:fastForward", agentId: 8, positionBefore: 20, positionAfter: 30, prompt: "<|im_start|>user\nSECOND<|im_end|>\n<|im_start|>assistant\n", ending: "…", enableThinking: false, records: [{ kind: "assistant", text: "the reply" }] };
+  const asked = { traceId: 9, parentTraceId: 3, ts: 16, type: "meeting:turnStarted", stream: STREAM, n: 2, agentId: 9, from: "reader", said: "and then", heard: [] };
+  const path = join(mkdtempSync(join(tmpdir(), "read-call-")), "trace-ended.jsonl");
+  const events = readFileSync(trace(), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { ts: number });
+  writeFileSync(path, [...events.filter((e) => e.ts < 20), cut, next, asked, ...events.filter((e) => e.ts >= 20)].map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const ran = read(path, "--call", "0f3a9c1e", "--turn", "2");
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /the words kept\n…<\|im_start\|>user\nSECOND/);
 });

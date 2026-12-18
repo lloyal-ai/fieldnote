@@ -39,6 +39,7 @@ const INPUTS: Record<string, Record<string, unknown>> = {
   "meeting.shared": { described: "Report — 12 pages", unopened: 1 },   // what the reader handed over in the chat
   "meeting.nudge-look-first": { terminal: "report" },
   "meeting.nudge-read-once": {},   // the agent that talks reads where work stands once a turn
+  "meeting.cut": {},   // what a reply the person talked over ends with, written by the turn after it
   "inquiry.system": { preamble: "the source's preamble", takesSources: true, writesTheAnswer: false, tool: "report" },
   "plan": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [{ name: "web", useWhen: "for the web", toc: null }], coverage: null },
   "plan-flat": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [], coverage: null },

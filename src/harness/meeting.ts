@@ -139,6 +139,10 @@ export const taskPrompt = (sources: readonly Ability[], shared: readonly Attachm
  *  started it, in their own words, so how they asked reaches whoever does the work. */
 export const taskContent = (task: string, words: string): string => render("meeting.asked", { task, words });
 
+/** Whether the next turn owes the cut ending, after a turn: one kept with a cut reply leaves it owed, one kept whole
+ *  has closed what was owed, and one not kept leaves it as it was. */
+export const owesEnding = (owed: boolean, turn: { kept: boolean; cut: boolean }): boolean => (turn.kept ? turn.cut : owed);
+
 /** Which agent is seated on each task now. A task's spawn carries the key the meeting gives it, and a heal seats its
  *  replacement under the same key, so a task is reached through whichever agent sits on it, never the first one. */
 export function taskSeats(): {
@@ -471,6 +475,10 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
    *  as its system prompt beside what it answers: many models' templates render a system prompt only with a turn
    *  of the person's. The first turn kept holds it, so every turn after forks below it and is told nothing again. */
   let introduced = false;
+  /** Whether the last turn kept was talked over and nothing kept since has closed it: the next turn then writes the
+   *  cut ending ahead of the separator that closes it, so the conversation does not show a cut reply as a finished one. */
+  let owed = false;
+  const cut = render("meeting.cut");
 
   /** One turn: the agent that answers, each clause kept and spoken in its turn, and the spine fast-forwarded to
    *  what the agent's branch holds when the turn is over or talked over. `words` is what the reader said in it, in
@@ -484,7 +492,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
     bargeIn = barged.resolve;
     // While the call still rings the agent is joining, whatever it is writing: the ring ends on its first words.
     if (pickedUp) yield* tell({ type: "meeting:participant", participant: "agent", doing: "thinking" });
-    const agent: Agent = yield* pool.spawn({ content: said, systemPrompt: introduced ? "" : identity, key: `turn-${n}`, speculative: true });
+    const agent: Agent = yield* pool.spawn({ content: said, systemPrompt: introduced ? "" : identity, key: `turn-${n}`, speculative: true, ...(owed ? { ending: cut } : {}) });
     askedIn.set(agent.id, words);
     const seatedAt = Date.now();
     const reply = replyOf(agent.id);
@@ -582,14 +590,15 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
         outcome = { kept: false, why: error instanceof Error ? error.message : String(error) };
       }
     }
+    owed = owesEnding(owed, { kept: outcome.kept === "fast-forward", cut: bargedAt !== null && kept > 0 });
     replies.delete(agent.id);
     askedIn.delete(agent.id);
     pickUp("nothing said");
     yield* tell({ type: "meeting:participant", participant: "agent", doing: "listening" });
 
     const ms = (then: number | undefined): number | null => (then ? then - heardAt : null);
-    const ending = outcome.kept === "dropped" ? "dropped" : outcome.kept === "fast-forward" ? "fastForwarded" : "notKept";
-    trace({ type: "meeting:turnEnded", n, agentId: agent.id, outcome: ending, ...(ending === "notKept" ? { why: String(outcome.why ?? "") } : {}), barged: bargedAt !== null, clausesKept: kept });
+    const endedAs = outcome.kept === "dropped" ? "dropped" : outcome.kept === "fast-forward" ? "fastForwarded" : "notKept";
+    trace({ type: "meeting:turnEnded", n, agentId: agent.id, outcome: endedAs, ...(endedAs === "notKept" ? { why: String(outcome.why ?? "") } : {}), barged: bargedAt !== null, clausesKept: kept });
     return outcome.kept === "dropped";
   }
 
