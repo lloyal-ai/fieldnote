@@ -1,0 +1,15 @@
+{
+  "name": "lloyal/web",
+  "version": "3.0.2",
+  "entry": "lloyal__web-3.0.2.tgz",
+  "signature": "S4aSyqPnYhBHV0RzyVzjXFxZnsMJmAR4RMFCO7oKodgXH0dg+WBV56CnLvHPMBDFr6ciLagKvrLqqx53Z2qvBA==",
+  "integrity": "sha512-5KcinxJeiqNXgDDRxT9l/QcL9mN9VjNgJI0bxyYmprNMZhXHFQhNqHEFPmXynwGZ5I4PULswnolGzuFxtPpKoQ==",
+  "publisherKeyId": "lloyal-platform-2026-q2",
+  "sizeBytes": 28534,
+  "peerDependencies": {
+    "@lloyal-labs/lloyal-agents": ">=7.0.0-0 <9.0.0",
+    "@lloyal-labs/rig": ">=6.0.0-0 <9.0.0",
+    "effection": "^4.2.0"
+  },
+  "importName": "@lloyal-labs/web-ability"
+}

@@ -38,18 +38,21 @@
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
     "@inkjs/ui": "^2.0.0",
-    "@lloyal-labs/binding": "^0.5.0",
-    "@lloyal-labs/corpus-ability": "file:vendor/lloyal__corpus-3.0.2.tgz",
-    "@lloyal-labs/desktop": "^0.4.1",
-    "@lloyal-labs/dev-tools": "^0.6.1",
+    "@lloyal-labs/binding": "^0.6.0",
+    "@lloyal-labs/conversation-ability": "file:vendor/lloyal__conversation-0.1.0.tgz",
+    "@lloyal-labs/corpus-ability": "file:vendor/lloyal__corpus-3.0.3.tgz",
+    "@lloyal-labs/desktop": "^0.5.0",
+    "@lloyal-labs/dev-tools": "^0.7.0",
+    "@lloyal-labs/documents-ability": "file:vendor/lloyal__documents-0.4.0.tgz",
     "@lloyal-labs/live": "^0.1.0",
-    "@lloyal-labs/lloyal-agents": "^7.3.0",
+    "@lloyal-labs/lloyal-agents": "^8.0.0",
     "@lloyal-labs/lloyal.node": "^4.2.0",
-    "@lloyal-labs/media": "^0.4.0",
-    "@lloyal-labs/rig": "^7.0.0",
+    "@lloyal-labs/media": "^0.5.0",
+    "@lloyal-labs/media-ability": "file:vendor/lloyal__media-0.1.0.tgz",
+    "@lloyal-labs/rig": "^8.0.0",
     "@lloyal-labs/sdk": "^5.2.0",
-    "@lloyal-labs/ui": "^0.4.0",
-    "@lloyal-labs/web-ability": "file:vendor/lloyal__web-3.0.1.tgz",
+    "@lloyal-labs/ui": "^0.5.0",
+    "@lloyal-labs/web-ability": "file:vendor/lloyal__web-3.0.2.tgz",
     "effection": "^4.2.0",
     "eta": "^4.6.0",
     "ink": "^7.1.1",
@@ -84,9 +87,11 @@
       "web"
     ],
     "abilities": [
-      "lloyal/corpus@3.0.2",
-      "lloyal/web@3.0.1",
-      "lloyal/documents@0.3.2"
+      "lloyal/corpus@3.0.3",
+      "lloyal/web@3.0.2",
+      "lloyal/documents@0.4.0",
+      "lloyal/media@0.1.0",
+      "lloyal/conversation@0.1.0"
     ]
   }
 }
