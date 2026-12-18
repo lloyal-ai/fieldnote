@@ -3,6 +3,9 @@
 A deep-research harness that writes **living briefs** — documents that
 assemble themselves in front of the reader. The models live *inside* the
 app: no API key, and nothing on the inference path touches the network.
+Or meet with your agents: the one you talk to answers while it is still
+thinking, stops the moment you cut in, and sends others off to research
+while you talk.
 
 Ask a question and the brief begins. The outline drafts itself from the
 planner's own stream, and editing it — rewrite a line, strike one, add
@@ -206,6 +209,109 @@ reopen restores the document; a warm ask stages it again; a cold submit
   does not
 ```
 
+## The reader's words
+
+Speech recognition gets names wrong. The app keeps a small list of the words that matter — a product, a
+client, a piece of jargon — and uses each of them two ways.
+
+**The bias is a hint.** The terms go to the transcriber as a preference, and a model that honours it
+leans toward those spellings. It cannot guarantee one: a made-up name sounds like an ordinary word,
+and the decoder is still guessing from audio.
+
+**The replacement is the guarantee.** An entry may list the spellings the recogniser has produced for
+it (`heardAs`), and each is replaced with the term after transcription — whole-word, case-insensitive,
+longest phrase first. That step is deterministic and **terminal**: the optional shaping seam in
+`voice/format.ts` runs before it, so nothing downstream can undo a name.
+
+They live in `user.json` at the project root, not in `harness.*`. These are the reader's words, not the
+developer's schema: a config reset must not delete them, and the file is gitignored for the same reason
+`harness.json` is. The cog in the sidebar opens the one screen that reads and writes them, under
+Transcription.
+
+The transcriber's side of this is `@lloyal-labs/binding`'s `TranscriptBias`: an app says *what* matters
+and the service says *how* it can honour that — `prompt`, `decode` or `none` — so a dictionary works
+with any speech model, and a model that cannot use one says so rather than pretending.
+
+## Meetings with your agents
+
+Press **Call** and you are in a meeting. The agent you talk to picks up and greets you; it answers in its own voice
+while it is still writing, stops the instant you cut in, and when something needs research it brings in sub-agents,
+which join the meeting as participants of their own, work while the two of you go on talking, and leave when they
+are done. Every model in the meeting is local: the reasoning model, the ears, the voice and the judge of when you
+have finished. No API key, and nothing on the meeting's path leaves the machine.
+
+None of it is a voice SDK bolted on. It is the pool you already use, on a stream the HDK gives you.
+
+### Every meeting is a `live://` stream
+
+The view opens a stream and gets back an address, `live://…`. The harness holds that stream: a track for each
+participant, the person's voice transcribed as it is said (`hearing`) and once it is said (`heard`), the agent's
+voice spoken onto a track of its own (`speak`), and a record of everything both sides did, on one clock. The same
+stream runs in the desktop window and in the browser. One line in `src/app.ts` puts a meeting on every stream the
+person is heard on:
+
+```ts
+useLiveCommands({ wire, join: meetings({ run, session }) })
+```
+
+### It talks before it has finished thinking
+
+Each turn is a **speculative** agent: it writes on a fork of its own branch, and the pool steps it no further than
+the end of the clause it is writing. When that clause's turn to be spoken comes, the meeting keeps it, and the
+agent's branch fast-forwards to the fork with nothing decoded again. The next clause is asked for just before the
+one before it finishes sounding, so clauses arrive back to back while the model writes the rest. When the turn is
+over, the spine fast-forwards to what was kept, and the next turn forks from there.
+
+```ts
+const turn = yield* pool.spawn({ content: said, speculative: true });
+yield* pool.keep(turn);                  // the clause it wrote is the conversation's now
+yield* stream.speak(clause);             // and it is said while the next one is written
+yield* pool.fastForwardSpine(turn);      // the turn joins the conversation, nothing decoded twice
+```
+
+The heart of `src/harness/meeting.ts`, cut down to its four moves.
+
+### Cut in whenever you like
+
+The moment you are heard speaking over it, the agent stops: the voice still queued in the page is dropped
+(`stream.hush()`), the clause it had written ahead is pruned with its fork, and what it had already said stays in
+the conversation. Nothing it planned to say is kept as if you had heard it.
+
+A cut reply is closed with an **ending**, "…", written by the next turn ahead of the separator that ends it
+(`pool.spawn({ …, ending })`), so the conversation never shows a reply you interrupted as a finished one. On a
+hybrid model that matters: a run of cut replies kept as complete answers teaches the model to stop after a few
+words. Replayed from a real meeting with eleven cut replies, the next reply stopped mid-sentence 8 times in 8; with
+the ending, 0 in 8.
+
+### It keeps working while you talk
+
+Ask for something that needs research and the agent hands it to **sub-agents** in the same pool, through the
+conversation ability's four task tools: `create_task`, `read_tasks`, `update_task`, `delete_task`. A sub-agent
+forks from a spine that holds only the tools, so it shares that prefix in the cache and never holds the
+conversation. It searches and reads with the sources' tools while you go on talking: one pool, one batch, the agent
+you talk to stepped beside the agents at work. Each sub-agent joins the meeting as a participant, shows what it is
+reading, and leaves when it is done. What it found is said to you when you are free to hear it, and kept in the
+meeting's chat with its sources.
+
+### It knows when you have finished
+
+A turn detector listens to how you stop. A turn it is sure has ended is answered at once; a pause it is unsure of
+waits through a longer quiet, so a breath mid-sentence is not taken as your turn. Type in the meeting's chat, or
+drop a photo or a PDF into it, and the meeting hears it as if you had said it.
+
+### Every meeting leaves one record
+
+In development every step of a meeting goes to the session trace on one clock: each clause written, kept, asked for
+and sent; each barge-in; each task; how far the page had played the agent's voice; every mute and why. Both voices
+are kept as recordings. `npx tsx scripts/read-call.ts` reads a meeting back from the trace alone: its timeline,
+each turn and how it ended, a turn's whole prompt, and the recordings as WAVs.
+
+### What it runs on
+
+Three models beside the reasoning model, each a block in `harness.yml`, fetched and digest-checked on first run:
+transcription on sherpa-onnx, which listens as you speak; speech, the agent's voice; and turn detection
+(`smart-turn-v3.2`), on ONNX Runtime.
+
 ## How the harness works
 
 The platform contract is one generator:
@@ -387,10 +493,18 @@ src/
     research.ts        what the MODEL does: plan · write · answer, and the stages of write
     brief.ts           a brief's life; the only place the trunk is written
     library.ts         settled briefs on disk
+    meeting.ts         a meeting: one pool, its turns, its clauses, its sub-agents
+    meeting-policy.ts  which agent of a meeting may call which tool, and when a turn ends
     instructions.ts    what this app is for, in the model's hearing
     budgets.ts         every number it obeys, effort as the one knob
     prompts.ts         renders the prompt files; ~30 lines
     prompts/           every prompt, one Eta file per text — see "The prompts are files"
+  user/                ← the reader's own words; never `harness.*`
+    store.ts           `user.json`: versioned, written atomically, one document
+    lexicon.ts         the entries, and the replacement that guarantees them
+  voice/               the transcription text pipeline
+    format.ts          the optional shaping seam: layout, never words, and before the replacement
+    commands.ts        add or remove a word; answers with the whole list
   ui/                  ← your view
     presentation.ts    what it is called
     reduce.ts          reduce(state, event): the ONE fold every surface shares
@@ -398,17 +512,20 @@ src/
     select.ts          the seam: state → the brief's language
     select/            …one module per moment
     moments/           one component per moment: Ask · Frame · Write · Settle
-    parts/             the pieces they are built from
+    parts/             the pieces they are built from, a meeting's among them (Call, Meeting, meeting-client)
+    call-tones.ts      the ring, and the tones as someone joins or leaves
     App.tsx            puts the current moment in the shell
     cli.tsx            the terminal view
     theme.ts           the visual register as data: palette, type, motion
 targets/               boot entries only — the platform owns what is below
+scripts/read-call.ts   reads a meeting back from its trace
 test/invariants/       the laws, as scenarios over the real harness
 media/                 the content-addressed store (OCI Image Layout)
 models/                resident weights (fetched on first run; gitignored)
 vendor/                signed Abilities — Ed25519-verified tarballs, committed
 reports/               your settled briefs — the library AND the memory
-harness.yml            models, output dir, ability config, gate scope
+user.json              the reader's own words for transcription (created on first add; gitignored)
+harness.yml            models (a meeting's three among them), output dir, ability config, gate scope
 ```
 
 ## Where to begin
