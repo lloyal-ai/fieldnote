@@ -59,6 +59,10 @@ export const selectLive = (app: AppState): boolean => {
   return d !== null && (PHASES[d.phase].live || d.ask !== null);
 };
 
+/** Whether the run holds the session, so a call waits for it: a run in flight, or a plan waiting for the reader's
+ *  yes, which starts a run on its own when its countdown ends. Read off the run's document wherever the canvas is. */
+export const selectBusy = (app: AppState): boolean => selectLive(app) || runDoc(app)?.phase === "plan_review";
+
 /** Whether the dev pane rides this wire. The ONE register exception hangs
  *  off it: with the pane docked, inquiry rows suffix the agent id the pane
  *  keys its rows by — correlation for the developer, invisible to everyone

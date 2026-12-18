@@ -34,8 +34,8 @@ export function useElapsed(running: boolean): number {
   return running ? span.now - span.since : 0;
 }
 
-/** Call. Absent where the harness does not hear; off while a run is in flight; gone while a call is on, which
- *  ends from its own toolbar. */
+/** Call. Absent where the harness does not hear; off while the run holds the session (`selectBusy`); gone while a
+ *  call is on, which ends from its own toolbar. */
 export function CallControl({ busy }: { busy: boolean }): ReactElement | null {
   const call = useCall();
   const calling = onCall(call);

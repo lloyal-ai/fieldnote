@@ -303,7 +303,7 @@ export function reduce(state: AppState, ev: WorkflowEvent): AppState {
   }
   if (scope === 'run') {
     // While a meeting is on, the run is the meeting's: its agents' events are its own, and a brief parked beneath
-    // the call (a plan or a question waiting for an answer) is left as it was, for after.
+    // the call (a question waiting for its answer) is left as it was, for after.
     if (state.session.meeting) {
       const session = meetingAgents(state.session, ev);
       return session === state.session ? state : { ...state, session };

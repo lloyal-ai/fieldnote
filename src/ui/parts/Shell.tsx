@@ -5,7 +5,7 @@ import { color, font, radius, thinking } from "../theme.js";
 import { useAvailability, useContentOrigin, useProjection, useRecover, useSend } from "@lloyal-labs/ui";
 import type { Command } from "../../protocol.js";
 import {
-  etaOf, selectBanked, selectControls, selectEtaTasks, selectLive, selectMoment,
+  etaOf, selectBanked, selectBusy, selectControls, selectEtaTasks, selectLive, selectMoment,
   selectNotice, selectResumedAt, selectReviewing, selectRunDepth, selectRunShape, selectRunTitle,
   selectSeen, selectStatus, selectTitle,
 } from "../select.js";
@@ -171,6 +171,7 @@ function Seen(): ReactElement | null {
 function RunBar(): ReactElement {
   const send = useSend<Command>();
   const live = useProjection(selectLive);
+  const busy = useProjection(selectBusy);
   const reviewing = useProjection(selectReviewing);
   const status = useProjection(selectStatus);
   const title = useProjection(selectRunTitle);
@@ -230,7 +231,7 @@ function RunBar(): ReactElement {
           </button>
         </>
       )}
-      <CallControl busy={live} />
+      <CallControl busy={busy} />
       {live && eta && (
         <span style={{ ...S.progress, width: `${Math.round(eta.fraction * 100)}%` }} />
       )}
