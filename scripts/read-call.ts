@@ -6,6 +6,7 @@
  */
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { parseArgs } from "node:util";
 import { FileAttachmentStore } from "@lloyal-labs/media/node";
 import { resolveAudio } from "@lloyal-labs/media";
 
@@ -15,17 +16,11 @@ type Event = {
   [key: string]: unknown;
 };
 
-const args = process.argv.slice(2);
-const flag = (name: string): string | undefined => {
-  const at = args.indexOf(name);
-  if (at < 0) return undefined;
-  const [value] = args.splice(at, 2);
-  return value;
-};
-const chosenCall = flag("--call");
-const chosenTurn = flag("--turn");
-const storeDir = flag("--store") ?? "media";
-const tracePath = args[0] ?? latestTrace();
+const { values: { call: chosenCall, turn: chosenTurn, store: storeDir }, positionals: [given] } = parseArgs({
+  allowPositionals: true,
+  options: { call: { type: "string" }, turn: { type: "string" }, store: { type: "string", default: "media" } },
+});
+const tracePath = given ?? latestTrace();
 if (!tracePath) { console.error("No trace file found under reports/."); process.exit(1); }
 
 function latestTrace(): string | undefined {
@@ -106,7 +101,8 @@ if (!chosenTurn) {
 // One turn's whole prompt as the call held it.
 const started = events.find((e) => e.type === "meeting:turnStarted" && e.stream === call.stream && e.n === Number(chosenTurn));
 if (!started) { console.error(`No turn ${chosenTurn} in ${call.stream}.`); process.exit(1); }
-const header = events.find((e) => e.type === "prompt:format" && e.role === "spine");
+// The call's own spine header: the last one written in the call before this turn, never an earlier brief's or call's.
+const header = events.filter((e) => e.type === "prompt:format" && e.role === "spine" && e.ts >= call.start && e.ts <= started.ts).at(-1);
 const spine = events.filter((e) => e.type === "spine:fastForward" && e.ts <= started.ts && e.ts >= call.start);
 console.log(header ? String(header.promptText) : "(no spine header recorded)");
 for (const turn of spine) {
