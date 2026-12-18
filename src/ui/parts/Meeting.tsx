@@ -25,7 +25,7 @@ import { font, inquiryColor } from "../theme.js";
 import { clock, useElapsed } from "./Call.js";
 import {
   BarButton, CallFrame, CameraIcon, ChatIcon, ChatMessage, LeaveButton, MicIcon, PeopleIcon, ShareIcon, SidePanel, Stage,
-  Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, panelStyle as P, useAnnouncement, useCallKeys, useCamera,
+  Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, panelStyle as P, sharedDigests, useAnnouncement, useCallKeys, useCamera,
   type CaptionLine, type Participant, type StageView,
 } from "./meeting-client.js";
 
@@ -257,6 +257,8 @@ function Chat({ lines, notes, seenAt }: { lines: readonly CaptionLine[]; notes: 
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [lines, notes]);
   const messages = byFirstSeen([...lines.map((line) => ({ id: line.id, line })), ...notes.map((note) => ({ id: note.id, note }))], seenAt);
+  // A sub-agent's notes cite what was handed over on the call, which is not the brief's: they resolve against it.
+  const scope = sharedDigests(lines).join("\n");
   return (
     <>
       {messages.length === 0 && <p style={P.quiet}>Nothing has been said yet.</p>}
@@ -267,7 +269,7 @@ function Chat({ lines, notes, seenAt }: { lines: readonly CaptionLine[]; notes: 
         </ChatMessage>
       ) : (
         <ChatMessage key={message.id} who={message.note.who} at={clockAt(seenAt(message.id))}>
-          <Prose markdown={message.note.notes} />
+          <Prose markdown={message.note.notes} scope={scope} />
         </ChatMessage>
       )))}
       <div ref={end} />

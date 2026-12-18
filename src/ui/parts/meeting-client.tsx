@@ -119,6 +119,11 @@ export function captionLines(captions: readonly CaptionLine[]): CaptionLine[] {
   return lines;
 }
 
+/** Everything handed over on a call, by digest, each root once in the order it was first shared: what a citation
+ *  in the call's chat may name. */
+export const sharedDigests = (lines: readonly CaptionLine[]): string[] =>
+  [...new Set(lines.flatMap((line) => (line.attachments ?? []).map((root) => root.digest)))];
+
 /** How long the orb takes to follow a voice, in seconds: it swells within a syllable and settles over a breath. */
 const ORB_RISE_SECONDS = 0.05;
 const ORB_FALL_SECONDS = 0.3;

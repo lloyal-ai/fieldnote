@@ -4,7 +4,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { announcement, byFirstSeen, callKey, captionLines, galleryOf, orbLevel, type CallHeard, type CaptionLine } from "../../src/ui/parts/meeting-client.js";
+import { attachmentId, resolvePrefix } from "@lloyal-labs/media";
+import type { Attachment } from "@lloyal-labs/media";
+import { announcement, byFirstSeen, callKey, captionLines, galleryOf, orbLevel, sharedDigests, type CallHeard, type CaptionLine } from "../../src/ui/parts/meeting-client.js";
 
 const said = (id: string, participant: string, text: string, final = true): CaptionLine => ({ id, participant, text, final });
 
@@ -122,4 +124,18 @@ test("a screen reader is told who joins, who leaves, and who wrote in the chat, 
   const done = heard({ messages: [{ id: "report-1", who: "Sub-agent 1" }] });
   assert.equal(announcement(one, done), "Sub-agent 1 left. Sub-agent 1 wrote in the chat.");
   assert.equal(announcement(done, done), "", "a message already told is not told again");
+});
+
+test("what was handed over on a call is what a citation in its chat resolves against, each root once, in the order shared", () => {
+  const paper = { digest: `sha256:${"a".repeat(64)}`, mediaType: "application/pdf" } as unknown as Attachment;
+  const clip = { digest: `sha256:${"b".repeat(64)}`, mediaType: "video/mp4" } as unknown as Attachment;
+  const lines = captionLines([
+    { id: "1", participant: "user", text: "Here is the paper", final: true, attachments: [paper] },
+    { id: "2", participant: "agent", text: "Got it.", final: true },
+    { id: "3", participant: "user", text: "and the clip, and the paper again", final: true, attachments: [clip, paper] },
+  ]);
+  assert.deepEqual(sharedDigests(lines), [paper.digest, clip.digest]);
+  // A sub-agent's report cites the paper by the name media gives it; the call's scope resolves it.
+  assert.equal(resolvePrefix(attachmentId(paper), sharedDigests(lines)), paper.digest);
+  assert.deepEqual(sharedDigests([]), []);
 });
