@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Ability } from "@lloyal-labs/rig";
 import type { Attachment } from "@lloyal-labs/media";
-import { taskContent, taskPrompt } from "../../src/harness/meeting.js";
+import { taskContent, taskPrompt, taskSeats } from "../../src/harness/meeting.js";
 
 const paper = { digest: "sha256:" + "a".repeat(64), mediaType: "application/vnd.oci.image.manifest.v1+json", size: 1 } as Attachment;
 
@@ -46,4 +46,18 @@ test("a task carries what the reader said, in their own words, and stands alone 
   assert.match(content, /^List MedGemma 2's features/);
   assert.match(content, /list the actual features, don't summarize/);
   assert.equal(taskContent("List MedGemma 2's features", ""), "List MedGemma 2's features");
+});
+
+test("a task follows whichever agent is seated on it: a heal's replacement, seated under the same key, takes it over", () => {
+  const seats = taskSeats();
+  const key = seats.open(1);
+  assert.equal(seats.taskOf(7), undefined, "no agent is on a task before one is seated");
+  seats.seat(key, 7);
+  assert.deepEqual([seats.taskOf(7), seats.agentOn(1)], [1, 7]);
+  seats.seat(key, 9);
+  assert.deepEqual([seats.taskOf(9), seats.agentOn(1)], [1, 9], "the replacement is on the task");
+  assert.equal(seats.taskOf(7), undefined, "the agent it replaced is on none");
+  seats.seat("turn-3", 4);
+  seats.seat(undefined, 5);
+  assert.deepEqual([seats.taskOf(4), seats.taskOf(5)], [undefined, undefined], "an agent spawned under no task's key sits on none");
 });

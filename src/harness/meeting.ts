@@ -139,6 +139,33 @@ export const taskPrompt = (sources: readonly Ability[], shared: readonly Attachm
  *  started it, in their own words, so how they asked reaches whoever does the work. */
 export const taskContent = (task: string, words: string): string => render("meeting.asked", { task, words });
 
+/** Which agent is seated on each task now. A task's spawn carries the key the meeting gives it, and a heal seats its
+ *  replacement under the same key, so a task is reached through whichever agent sits on it, never the first one. */
+export function taskSeats(): {
+  /** The key a task's agents are spawned under. */
+  open(task: number): string;
+  /** An agent was seated under a key: a task's first, or a heal's replacement. Any other key seats it on no task. */
+  seat(key: string | undefined, agentId: number): void;
+  taskOf(agentId: number): number | undefined;
+  agentOn(task: number): number | undefined;
+} {
+  const tasks = new Map<string, number>();
+  const seated = new Map<number, number>();
+  return {
+    open(task) {
+      const key = `task-${task}`;
+      tasks.set(key, task);
+      return key;
+    },
+    seat(key, agentId) {
+      const task = key === undefined ? undefined : tasks.get(key);
+      if (task !== undefined) seated.set(task, agentId);
+    },
+    taskOf: (agentId) => [...seated].find(([, id]) => id === agentId)?.[0],
+    agentOn: (task) => seated.get(task),
+  };
+}
+
 /** What the app does on a live stream: a stream that carries the reader's voice is a meeting, from the moment
  *  it does and for as long as it is open. */
 export function meetings({ run, session }: { run: Execution; session: Session }): (stream: LiveStream) => Operation<void> {
@@ -187,11 +214,16 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
   const delegated = new Map<number, { task: string; agent: Agent; began: number; askedAt: number; cancelled: boolean; changes: string[]; unread: string[]; handingIn: boolean }>();
   /** A task in words, as it now stands: as it was started, then each change made to it. */
   const wordsOf = (task: { task: string; changes: readonly string[] }): string => [task.task, ...task.changes].join("; then: ");
+  /** Which agent sits on each task now: a heal seats its replacement under the task's key. */
+  const seats = taskSeats();
   /** The task a sub-agent is at work on, if it is at work on one. */
-  const taskOf = (agent: Agent) => [...delegated.values()].find((task) => task.agent.id === agent.id);
+  const taskOf = (agent: Agent) => {
+    const n = seats.taskOf(agent.id);
+    return n === undefined ? undefined : delegated.get(n);
+  };
   /** Every task delegated in this meeting, done or not: where it stands, since when, and what came of it. */
-  const record = new Map<number, { task: string; state: MeetingTaskState; agent: number | null; began: number; ended: number | null; found: string }>();
-  /** What each agent did, in order: each call it made, and what came back once it had. */
+  const record = new Map<number, { task: string; state: MeetingTaskState; began: number; ended: number | null; found: string }>();
+  /** What was done on each task, in order, by whichever agent sat on it: each call made, and what came back. */
   const did = new Map<number, string[]>();
   /** How sub-agents are getting on, as the agent that talks is told it: all of them, or the ones it names. */
   const progress = (asked: readonly number[]): unknown => {
@@ -203,7 +235,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
         task: task.task,
         state: task.state === "delegated" ? "working" : task.state,
         seconds: Math.round(((task.ended ?? Date.now()) - task.began) / 1000),
-        did: (task.agent === null ? [] : did.get(task.agent) ?? []).slice(-6),
+        did: (did.get(n) ?? []).slice(-6),
         ...(task.found ? { found: task.found.slice(0, 500) } : {}),
       })),
     };
@@ -239,10 +271,12 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
       return "There is no room for another sub-agent until one finishes or is stopped.";
     }
     const n = ++numbered;
+    const key = seats.open(n);
     try {
-      const agent = yield* pool.spawn({ content, systemPrompt, parent, key: `task-${n}`, ...(ability ? { assignedAbility: ability.manifest.name } : {}) });
+      const agent = yield* pool.spawn({ content, systemPrompt, parent, key, ...(ability ? { assignedAbility: ability.manifest.name } : {}) });
+      seats.seat(key, agent.id);
       delegated.set(n, { task, agent, began: Date.now(), askedAt: readerTurns, cancelled: false, changes: [], unread: [], handingIn: false });
-      record.set(n, { task, state: "delegated", agent: agent.id, began: Date.now(), ended: null, found: "" });
+      record.set(n, { task, state: "delegated", began: Date.now(), ended: null, found: "" });
       trace({ type: "meeting:task", task: n, step: "delegated", agentId: agent.id, words: task, source: ability?.manifest.protocol.name ?? null, sequences: store.available });
       yield* taskIs(n, task, "delegated");
       somethingHeard.add();
@@ -276,7 +310,8 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
       return true;
     }
     task.cancelled = true;
-    run.cancel(task.agent.id);
+    const seated = seats.agentOn(n);
+    if (seated !== undefined) run.cancel(seated);
     trace({ type: "meeting:task", task: n, step: "cancelled", words: wordsOf(task) });
     yield* taskIs(n, wordsOf(task), "cancelled");
     return true;
@@ -345,15 +380,19 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
   yield* spawn(function* () {
     for (let next = yield* bus.next(); !next.done; next = yield* bus.next()) {
       const event = next.value;
-      if (event.type === "agent:produce") {
+      if (event.type === "agent:spawn") {
+        seats.seat(event.key, event.agentId);
+      } else if (event.type === "agent:produce") {
         if (!firstTokenAt.has(event.agentId)) firstTokenAt.set(event.agentId, Date.now());
       } else if (event.type === "agent:tool_call") {
         calls.set(event.agentId, [...(calls.get(event.agentId) ?? []), { tool: event.tool, out: Date.now() }]);
-        did.set(event.agentId, [...(did.get(event.agentId) ?? []), stepOf(event.tool, event.args)]);
+        const n = seats.taskOf(event.agentId);
+        if (n !== undefined) did.set(n, [...(did.get(n) ?? []), stepOf(event.tool, event.args)]);
       } else if (event.type === "agent:tool_result") {
         const last = calls.get(event.agentId)?.at(-1);
         if (last) last.back = Date.now();
-        const steps = did.get(event.agentId);
+        const n = seats.taskOf(event.agentId);
+        const steps = n === undefined ? undefined : did.get(n);
         if (steps?.length) steps[steps.length - 1] = `${steps[steps.length - 1]} (${cameBack(event.result)})`;
       }
     }
@@ -415,6 +454,11 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
       }
       else if (fact.type === "played" && fact.track === VOICE) {
         played = fact.sample;
+        // The page says the agent's voice has sounded: that is when it has picked up, and the call stops ringing.
+        if (!pickedUp && played > 0) {
+          pickUp("greeting");
+          yield* tell({ type: "meeting:participant", participant: "agent", doing: "speaking" });
+        }
       }
       else if (fact.type === "end" && fact.track === READER) break;
     }
@@ -479,15 +523,14 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
         }
         kept = i + 1;
         trace({ type: "meeting:clause", n, agentId: agent.id, index: i, step: "kept" });
-        if (i === 0) {
-          pickUp("greeting");
-          yield* tell({ type: "meeting:participant", participant: "agent", doing: "speaking" });
-        }
+        // Once the call is answered, a turn is speaking from its first clause kept. Until then the call rings,
+        // and it is answered when the page says the greeting has sounded.
+        if (i === 0 && pickedUp) yield* tell({ type: "meeting:participant", participant: "agent", doing: "speaking" });
         clause.calledAt = Date.now();
+        trace({ type: "meeting:clause", n, agentId: agent.id, index: i, step: "asked" });
         const spoken = yield* stream.speak(clause.text);
-        trace({ type: "meeting:clause", n, agentId: agent.id, index: i, step: "asked", requestId: spoken.requestId });
         clause.sentAt = Date.now();
-        trace({ type: "meeting:clause", n, agentId: agent.id, index: i, step: "sent", startSample: spoken.startSample, endSample: spoken.endSample });
+        trace({ type: "meeting:clause", n, agentId: agent.id, index: i, step: "sent", requestId: spoken.requestId, startSample: spoken.startSample, endSample: spoken.endSample });
         clause.secs = (spoken.endSample - spoken.startSample) / (stream.tracks.get(spoken.track)?.sampleRate ?? 24_000);
         // It starts sounding once the clause before it has ended, and no sooner than its first sound can reach the view.
         const start = Math.max(lastPlayEnd, Math.min(clause.sentAt, clause.calledAt + VOICE_FIRST_SOUND_MS));
