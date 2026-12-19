@@ -71,7 +71,7 @@ const SCOPE: Record<WorkflowEvent['type'], Scope> = {
   'live:capabilities': 'ignored', 'live:opened': 'ignored', 'live:closed': 'ignored', 'live:error': 'ignored',
   // a meeting's own facts are the session's
   'meeting:open': 'session', 'meeting:closed': 'session', 'meeting:task': 'session',
-  'meeting:participant': 'session',
+  'meeting:participant': 'session', 'meeting:thinking': 'session', 'meeting:turn': 'session',
   'query': 'own', 'doc': 'own', 'doc:active': 'own', 'run:aborted': 'own', 'ui:error': 'own',
   'agent:trace': 'ignored', 'host:resources': 'ignored',   // the dev pane folds these itself
   // session facts
@@ -328,15 +328,15 @@ const meetingTaskOf = (key: string | undefined): number | null => {
   const numbered = /^task-(\d+)$/.exec(key ?? '');
   return numbered ? Number(numbered[1]) : null;
 };
-/** An agent a task was delegated to keeps a timeline, which the feed is drawn from. The agent that talks is
- *  tracked by its numbers only: what it says is on the meeting's record as it is spoken. */
+/** Every agent of a meeting keeps a timeline: an agent a task was delegated to, which the feed is drawn from, and
+ *  each turn of the agent that talks, whose reasoning and calls its row in the participants shows. */
 function meetingAgents(s: SessionState, ev: WorkflowEvent): SessionState {
   const meeting = s.meeting;
   if (!meeting || !MEETING_AGENT_EVENTS.has(ev.type)) return s;
   const roster = foldAgents(meeting.roster, ev as FoldableAgentEvent, {
     spawn: (spawned) => {
       const task = meetingTaskOf(spawned.key);
-      return { timeline: task !== null, taskIndex: task, taskDescription: task === null ? null : meeting.tasks[task]?.words ?? null };
+      return { timeline: true, taskIndex: task, taskDescription: task === null ? null : meeting.tasks[task]?.words ?? null };
     },
     ...PROBE,
   });
@@ -381,13 +381,17 @@ function sessionReduce(s: SessionState, ev: WorkflowEvent): SessionState {
 
     // a meeting's own facts
     case 'meeting:open':
-      return { ...s, meeting: { roster: emptyRoster(), tasks: {}, doing: {} } };
+      return { ...s, meeting: { roster: emptyRoster(), tasks: {}, doing: {}, thinking: false, thinkingOffered: false, turns: {} } };
     case 'meeting:closed':
       return { ...s, meeting: null };
     case 'meeting:task':
       return s.meeting ? { ...s, meeting: { ...s.meeting, tasks: { ...s.meeting.tasks, [ev.task]: { words: ev.words, state: ev.state } } } } : s;
     case 'meeting:participant':
       return s.meeting ? { ...s, meeting: { ...s.meeting, doing: { ...s.meeting.doing, [ev.participant]: ev.doing } } } : s;
+    case 'meeting:thinking':
+      return s.meeting ? { ...s, meeting: { ...s.meeting, thinking: ev.on, thinkingOffered: ev.offered } } : s;
+    case 'meeting:turn':
+      return s.meeting ? { ...s, meeting: { ...s.meeting, turns: { ...s.meeting.turns, [ev.agentId]: { thinks: ev.thinks, said: ev.said, ended: ev.ended } } } } : s;
 
     case 'participation:toggled':
       // Any change to the filter drops a standing toast: whatever it was complaining about, the user has

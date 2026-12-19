@@ -145,6 +145,9 @@ test("the call rings until the greeting has sounded, and each clause is asked fo
   assert.ok(at(clause("asked")) < firstSound, "asked before any of its sound was made");
   assert.equal(typeof (run.trace[at(clause("sent"))] as { requestId?: unknown }).requestId, "string", "the request it was spoken as is on its sent step");
 
+  // The agent that talks answers at once until the person asks it to think first: the turn kept says so.
+  const kept = run.trace.find((ev) => ev.type === "spine:fastForward") as { enableThinking?: unknown } | undefined;
+  assert.equal(kept?.enableThinking, false, "the greeting's turn was written without thinking");
 });
 
 /** A transcriber that listens, as live's own tests fake one: a piece of sound whose first sample is not zero is
@@ -202,8 +205,10 @@ const longVoice: Speech = {
 
 /** A call whose greeting the person talks over, `after` ms once it has begun to sound: they talk for 0.9 s, then are
  *  quiet for 0.8 s, a tenth of a second at a time, and what they said is the next turn. The greeting is two clauses
- *  of two seconds each. Resolves once that next turn is over, with the call's trace. */
-async function talkedOver(after: number): Promise<Record<string, unknown>[]> {
+ *  of two seconds each. With `think`, the person turns thinking on as the greeting begins to sound; with `reasons`,
+ *  the model's template renders reasoning, as the scripted model's does not. Resolves once that next turn is over,
+ *  with the call's trace. */
+async function talkedOver(after: number, { think = false, reasons = false }: { think?: boolean; reasons?: boolean } = {}): Promise<Record<string, unknown>[]> {
   let handOver: ((stream: string, channel: EngineChannel) => void) | undefined;
   const shell: LiveChannels = { onChannel(listener) { handOver = listener; return () => { handOver = undefined; }; } };
   let sounded = 0;
@@ -223,6 +228,10 @@ async function talkedOver(after: number): Promise<Record<string, unknown>[]> {
     harness: function* (ctx, events, commands) {
       yield* LiveChannelsCtx.set(shell);
       yield* Services.set({ ...((yield* Services.get()) ?? {}), speech: longVoice, transcription: listening(), "transcription-turn-detection": sureTurns });
+      if (reasons) {
+        const format = ctx.formatChatSync.bind(ctx);
+        ctx.formatChatSync = (messages, opts) => ({ ...format(messages, opts), supportsThinking: true });
+      }
       yield* harness(ctx, events, commands);
     },
     // The meeting reads a reply as it is written: each turn is written a word at a time.
@@ -242,6 +251,7 @@ async function talkedOver(after: number): Promise<Record<string, unknown>[]> {
       },
       // The greeting has begun to sound: the person talks over it.
       { on: (ev) => { if (ev.type !== "meeting:participant" || ev.doing !== "speaking") return false; talkOver(); return true; } },
+      ...(think ? [{ send: { type: "toggle_thinking" } as const }] : []),
       // The next turn begins, and is over once the agent listens again.
       { on: (ev) => ev.type === "meeting:participant" && ev.doing === "thinking" },
       { on: (ev) => ev.type === "meeting:participant" && ev.doing === "listening" },
@@ -258,6 +268,26 @@ const turnOf = (trace: Record<string, unknown>[]) => {
     keptAs: (n: number) => trace.find((e) => e.type === "spine:fastForward" && e.agentId === started(n)?.agentId),
   };
 };
+
+/** What the view was told of thinking, each time it was told. */
+const thinkingTold = (trace: Record<string, unknown>[]) =>
+  trace.flatMap((e) => (e.type === "meeting:told" && (e.event as { type?: string })?.type === "meeting:thinking" ? [e.event as { on: boolean; offered: boolean }] : []))
+    .map(({ on, offered }) => ({ on, offered }));
+
+test("the agent that talks answers at once until the person turns thinking on, and the view is told each time", async () => {
+  const trace = await talkedOver(0, { think: true, reasons: true });
+  const { keptAs } = turnOf(trace);
+  assert.equal(keptAs(0)?.enableThinking, false, "the greeting was written before thinking was turned on");
+  assert.equal(keptAs(1)?.enableThinking, true, "the turn after was written thinking first");
+  assert.deepEqual(thinkingTold(trace), [{ on: false, offered: true }, { on: true, offered: true }], "the view was told it was off as the call began, then on");
+});
+
+test("thinking is not offered on a model that cannot reason, and turning it on changes nothing", async () => {
+  const trace = await talkedOver(0, { think: true });
+  const { keptAs } = turnOf(trace);
+  assert.equal(keptAs(1)?.enableThinking, false, "the turn after was written as every turn is");
+  assert.deepEqual(thinkingTold(trace), [{ on: false, offered: false }], "told once that it is not offered, and nothing after");
+});
 
 test("a turn talked over and kept leaves the next turn to close it with the cut ending", async () => {
   const { started, ended, keptAs } = turnOf(await talkedOver(0));

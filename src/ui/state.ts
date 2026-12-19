@@ -17,7 +17,7 @@ import type { VoiceCapabilities } from '@lloyal-labs/binding';
 import type { Descriptor } from '@lloyal-labs/media';
 import type { Effort } from '../harness/budgets.js';
 import type { Reports } from '@lloyal-labs/rig';
-import type { DocId, Mode, LibraryEntry, Unanswered, Unsettled, LexiconEntry, MeetingDoing, MeetingTaskState } from '../protocol.js';
+import type { DocId, Mode, LibraryEntry, Unanswered, Unsettled, LexiconEntry, MeetingDoing, MeetingTaskState, MeetingTurnEnd } from '../protocol.js';
 
 export type { DocId, Mode, LibraryEntry } from '../protocol.js';
 export { reduce } from './reduce.js';
@@ -195,6 +195,12 @@ export interface MeetingState {
   tasks: Record<number, { words: string; state: MeetingTaskState }>;
   /** What each participant is doing now, by the name the stream gives it. */
   doing: Record<string, MeetingDoing>;
+  /** Whether the agent that talks thinks before it answers, as the meeting last said. */
+  thinking: boolean;
+  /** Whether its model can think at all, as the meeting said; nothing is offered until it has. */
+  thinkingOffered: boolean;
+  /** Each turn of the agent that talks, by its agent: whether it thought, what of it was kept to be heard, how it ended. */
+  turns: Record<number, { thinks: boolean; said: string; ended: MeetingTurnEnd | null }>;
 }
 
 export const initialSession: SessionState = {

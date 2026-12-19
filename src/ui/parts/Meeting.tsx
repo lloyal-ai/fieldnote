@@ -4,8 +4,10 @@
  * Who is on it: the person, with their camera; the agent they talk to; and each sub-agent at work, which joins
  * muted and leaves when it is done, with a short tone each way. The agent is shown large with the others in a strip
  * above it, or everyone alike in a gallery. The toolbar mutes the person, turns their camera on and off, opens the
- * participants (with each sub-agent's work and what it found) or the chat (what was said, and a composer with this
- * app's attachments) in a panel docked at the right, and ends the call. M mutes and unmutes, V turns the camera on
+ * participants (with each sub-agent's work and what it found, and each turn of the agent: what it thought, what was
+ * heard of it, what it set going) or the chat (what was said, and a composer with this app's attachments) in a panel
+ * docked at the right, has the agent think before it answers or answer at once (on a model that can), and ends
+ * the call. M mutes and unmutes, V turns the camera on
  * and off, C and P open and close the chat and the participants, Escape closes the panel, and holding Space while
  * muted lets the person talk until they let go. A screen reader is told who picked up, when the person is muted or
  * heard, who joins and leaves, and who wrote in the chat. The parts are the meeting client's; this file says what
@@ -15,7 +17,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactElement } fr
 import { useProjection, useSend } from "@lloyal-labs/ui";
 import type { Listening } from "@lloyal-labs/ui";
 import type { Command } from "../../protocol.js";
-import { selectMeeting, type MeetingAgent, type MeetingView } from "../select.js";
+import { selectMeeting, type MeetingAgent, type MeetingTurn, type MeetingView } from "../select.js";
 import { AttachButton, AttachmentTray, admittedRoots, dropTarget, useAttachments } from "./attachments.js";
 import { FigureStrip } from "./Figures.js";
 import { Prose } from "./Prose.js";
@@ -25,7 +27,7 @@ import { font, inquiryColor } from "../theme.js";
 import { clock, useElapsed } from "./Call.js";
 import {
   BarButton, CallFrame, CameraIcon, ChatIcon, ChatMessage, LeaveButton, MicIcon, PeopleIcon, ShareIcon, SidePanel, Stage,
-  Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, panelStyle as P, sharedDigests, useAnnouncement, useCallKeys, useCamera,
+  ThinkIcon, Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, panelStyle as P, sharedDigests, useAnnouncement, useCallKeys, useCamera,
   type CaptionLine, type Participant, type StageView,
 } from "./meeting-client.js";
 
@@ -47,9 +49,10 @@ interface HandedIn { id: string; who: string; notes: string }
 const handedIn = (meeting: MeetingView | null): HandedIn[] =>
   (meeting?.agents ?? []).flatMap((agent) => (agent.found ? [{ id: `report-${agent.task}`, who: subAgentName(agent), notes: agent.found }] : []));
 
-/** What the panel docked at the right holds, when it is open: who is on the call (one sub-agent open, perhaps),
- *  or the chat. */
-type Panel = { of: "people"; task: number | null } | { of: "chat" };
+/** What the panel docked at the right holds, when it is open: who is on the call (one of them open, perhaps: a
+ *  sub-agent by its task, or the agent), or the chat. */
+type Opened = number | "agent";
+type Panel = { of: "people"; open: Opened | null } | { of: "chat" };
 
 /** The call, from its first moment to its last. */
 export function Meeting({ call }: { call: Listening }): ReactElement {
@@ -78,8 +81,10 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   // Until the harness says the call is a meeting, its agent is being called; a call that never becomes one is the
   // person alone with their captions.
   const withAgent = meeting !== null || call.phase === "starting";
-  const choose = (task: number): void => setPanel((was) => (was?.of === "people" && was.task === task ? null : { of: "people", task }));
-  const toggle = (of: Panel["of"]): void => setPanel((was) => (was?.of === of ? null : of === "people" ? { of, task: null } : { of }));
+  const choose = (open: Opened): void => setPanel((was) => (was?.of === "people" && was.open === open ? null : { of: "people", open }));
+  const toggle = (of: Panel["of"]): void => setPanel((was) => (was?.of === of ? null : of === "people" ? { of, open: null } : { of }));
+  const opened = panel?.of === "people" ? panel.open : null;
+  const thinking = meeting?.thinking ?? false;
 
   const agentDoing = meeting?.agent ?? "joining";
   // The agent's orb follows its own voice as it sounds here, and the person's, a little, while it listens.
@@ -90,6 +95,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
       key: "agent", name: nameOf("agent"), avatar: <VoiceOrb doing={agentDoing} level={agentLevel} />,
       doing: meeting ? DOING[meeting.agent] : "Calling",
       speaking: meeting?.agent === "speaking", busy: meeting === null || meeting.agent === "thinking" || ringing,
+      onChoose: () => choose("agent"), chosen: opened === "agent",
     }] : []),
     {
       key: "user", name: nameOf("user"), avatar: <Initial letter="Y" tint={YOU} />,
@@ -97,7 +103,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
     },
     ...working.map((agent): Participant => ({
       key: `task-${agent.task}`, name: subAgentName(agent), avatar: <Initial letter="S" tint={inquiryColor(agent.task - 1)} />,
-      doing: agent.verb, muted: true, busy: true, onChoose: () => choose(agent.task), chosen: panel?.of === "people" && panel.task === agent.task,
+      doing: agent.verb, muted: true, busy: true, onChoose: () => choose(agent.task), chosen: opened === agent.task,
     })),
   ];
   const lines = captionLines(call.captions);
@@ -163,6 +169,13 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
               icon={<ChatIcon />} label="Chat" badge={unread} shortcut="C" name={unread > 0 ? `Chat, ${unread} unread` : undefined}
               on={panel?.of === "chat"} onPress={() => toggle("chat")}
             />
+            {meeting?.thinkingOffered && (
+              <BarButton
+                icon={<ThinkIcon />} label="Think" on={thinking} name={`Think before answering, ${thinking ? "on" : "off"}`}
+                title={thinking ? "Thinks before each reply: slower to answer, surer to hand work over" : "Answers at once: turn on to have it think before each reply"}
+                disabled={ringing} onPress={() => send({ type: "toggle_thinking" })}
+              />
+            )}
             <BarButton icon={<ShareIcon />} label="Share Screen" disabled title="Sharing your screen comes next" />
           </>}
           leave={<LeaveButton label={`End · ${clock(elapsed)}`} name="End call" title="End the call" onPress={call.stop} />}
@@ -170,7 +183,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
       }
       panel={panel?.of === "people" ? (
         <SidePanel title="Participants" onClose={() => setPanel(null)}>
-          <People meeting={meeting} call={call} withAgent={withAgent} open={panel.task} onOpen={choose} onStop={(id) => send({ type: "cancel_agent", agentId: id })} />
+          <People meeting={meeting} call={call} withAgent={withAgent} open={panel.open} onOpen={choose} onStop={(id) => send({ type: "cancel_agent", agentId: id })} />
         </SidePanel>
       ) : panel?.of === "chat" ? (
         <SidePanel title="Meeting chat" onClose={() => setPanel(null)} footer={<ChatComposer call={call} />}>
@@ -181,14 +194,15 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   );
 }
 
-/** Who is on the call, and who has left it: the person, the agent, and each sub-agent with what it is doing. One
- *  that is chosen opens to show its task, each step of its work and what it found; one at work can be stopped. */
+/** Who is on the call, and who has left it: the person, the agent, and each sub-agent with what it is doing. The
+ *  agent, chosen, opens to show each of its turns; a sub-agent, its task, each step of its work and what it found,
+ *  and one at work can be stopped. */
 function People({ meeting, call, withAgent, open, onOpen, onStop }: {
   meeting: MeetingView | null;
   call: Listening;
   withAgent: boolean;
-  open: number | null;
-  onOpen: (task: number) => void;
+  open: Opened | null;
+  onOpen: (open: Opened) => void;
   onStop: (agentId: number) => void;
 }): ReactElement {
   const working = meeting ? atWork(meeting) : [];
@@ -202,19 +216,50 @@ function People({ meeting, call, withAgent, open, onOpen, onStop }: {
           <span style={P.quiet}>{call.muted ? "muted" : "on the call"}</span>
         </div>
       </div>
-      {withAgent && (
-        <div style={P.row}>
-          <div style={P.rowHead}>
-            <span style={{ ...P.avatar(22), background: ACCENT }}><Mark size={10} /></span>
-            <span style={P.name}>{nameOf("agent")}</span>
-            <span style={P.quiet}>{meeting ? DOING[meeting.agent].toLowerCase() : "calling"}</span>
-          </div>
-        </div>
-      )}
+      {withAgent && <TalkerRow meeting={meeting} open={open === "agent"} onOpen={() => onOpen("agent")} />}
       {working.map((agent) => <AgentRow key={agent.task} agent={agent} open={open === agent.task} onOpen={onOpen} onStop={onStop} />)}
       {left.length > 0 && <h3 style={P.heading}>Left the call</h3>}
       {left.map((agent) => <AgentRow key={agent.task} agent={agent} open={open === agent.task} onOpen={onOpen} onStop={onStop} />)}
     </>
+  );
+}
+
+/** The agent the person talks to, in the panel: its name, what it is doing, and, opened, each of its turns, newest
+ *  last, following the newest as it is written. */
+function TalkerRow({ meeting, open, onOpen }: { meeting: MeetingView | null; open: boolean; onOpen: () => void }): ReactElement {
+  const turns = meeting?.turns ?? [];
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (open) end.current?.scrollIntoView({ block: "nearest" }); }, [open, turns]);
+  return (
+    <div style={P.row}>
+      <div style={{ ...P.rowHead, cursor: "pointer" }} role="button" tabIndex={0} aria-expanded={open} onClick={onOpen} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onOpen(); }}>
+        <span style={{ ...P.avatar(22), background: ACCENT }}><Mark size={10} /></span>
+        <span style={P.name}>{nameOf("agent")}</span>
+        <span style={P.quiet}>{meeting ? DOING[meeting.agent].toLowerCase() : "calling"}</span>
+      </div>
+      {open && (
+        <div style={TURNS}>
+          {turns.length === 0 ? <p style={P.quiet}>Nothing said yet.</p> : turns.map((turn) => <Turn key={turn.id} turn={turn} />)}
+          <div ref={end} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One turn of the agent: what it thought first, when it did; what of it was heard; each call it made; and whether
+ *  the person talked over it. */
+function Turn({ turn }: { turn: MeetingTurn }): ReactElement {
+  return (
+    <div style={TURN}>
+      {turn.thought !== null && (turn.thought || turn.thinkingNow) && (
+        <p style={{ ...P.text, ...THOUGHT }}>{turn.thinkingNow && <span className="fn-lamp" style={P.lamp} />}{turn.thought || "Thinking…"}</p>
+      )}
+      {turn.said && <p style={P.text}>{turn.said}{turn.ended === "cut" ? "…" : ""}</p>}
+      {turn.calls.length > 0 && <ol style={STEPS}>{turn.calls.map((step, i) => <li key={i}>{step}</li>)}</ol>}
+      {turn.ended === "cut" && <p style={P.quiet}>Talked over.</p>}
+      {turn.ended === "dropped" && <p style={P.quiet}>Talked over before any of it was heard.</p>}
+    </div>
   );
 }
 
@@ -359,6 +404,9 @@ const ON_TINT = "var(--harness-bg)";
 const SETTLED: CSSProperties = { opacity: 0.7 };
 const STEPS: CSSProperties = { margin: "2px 0 0", padding: "0 0 0 18px", fontSize: 12, opacity: 0.8 };
 const FOUND: CSSProperties = { maxHeight: 160, overflowY: "auto", fontSize: 12.5 };
+const TURNS: CSSProperties = { maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, marginTop: 6 };
+const TURN: CSSProperties = { paddingLeft: 8, borderLeft: "2px solid color-mix(in srgb, var(--harness-fg) 18%, transparent)" };
+const THOUGHT: CSSProperties = { fontSize: 12.5, fontStyle: "italic", opacity: 0.7, whiteSpace: "pre-wrap" };
 /** The chat's composer, in the page's colours as the panel is. */
 const CHAT: Record<string, CSSProperties> = {
   composer: { display: "flex", flexDirection: "column", gap: 8 },

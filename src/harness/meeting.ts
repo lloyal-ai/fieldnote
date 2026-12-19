@@ -31,8 +31,8 @@
  * what it was, so a task it hands on can name it, and every sub-agent started after is told it as the source that
  * reads it lists it: every source that reads such things is in the call from its start for that.
  */
-import { call, createQueue, each, ensure, race, scoped, sleep, spawn, withResolvers } from "effection";
-import type { Operation } from "effection";
+import { call, createChannel, createQueue, each, ensure, race, scoped, sleep, spawn, withResolvers } from "effection";
+import type { Channel, Operation } from "effection";
 import type { Branch, Session } from "@lloyal-labs/sdk";
 import { Ctx, Events, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
 import type { TraceBody } from "@lloyal-labs/lloyal-agents";
@@ -40,10 +40,10 @@ import type { Agent, Orchestrator, PoolContext, Tool } from "@lloyal-labs/lloyal
 import type { LiveFact, LiveStream } from "@lloyal-labs/live";
 import { ability, abilityToc, citedReport, participating, renderAgentPreamble, renderSpine, service, useWire } from "@lloyal-labs/rig";
 import { CreateTasks, ReadTasks, Tasks } from "@lloyal-labs/conversation-ability";
-import type { Ability } from "@lloyal-labs/rig";
+import type { Ability, Handlers } from "@lloyal-labs/rig";
 import type { Attachment } from "@lloyal-labs/media";
 import type { Execution } from "@lloyal-labs/rig";
-import type { MeetingTaskState, WorkflowEvent } from "../protocol.js";
+import type { Command, MeetingTaskState, MeetingTurnEnd, WorkflowEvent } from "../protocol.js";
 import { meetingPolicy } from "./meeting-policy.js";
 import { render } from "./prompts.js";
 import "./trace-types.js";
@@ -171,28 +171,39 @@ export function taskSeats(): {
 }
 
 /** What the app does on a live stream: a stream that carries the reader's voice is a meeting, from the moment
- *  it does and for as long as it is open. */
-export function meetings({ run, session }: { run: Execution; session: Session }): (stream: LiveStream) => Operation<void> {
-  return function* join(stream) {
-    // A stream opened only to read an answer aloud never carries the reader's track, and is never a meeting.
-    if (!(yield* joins(stream, READER))) return;
-    if (run.busy) return stream.close("A call can start once the run settles.");
-    const writer = (yield* Trace.get()) ?? new NullTraceWriter();
-    const parent = (yield* TraceParent.get()) ?? null;
-    const log = (event: { type: `meeting:${string}` } & Record<string, unknown>): void =>
-      writeTrace(writer, parent, { ...event, stream: stream.address } as TraceBody);
-    const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log));
-    // The stream going ends the meeting; the meeting going, to other work or a failure, ends the stream.
-    yield* ensure(function* () {
-      log({ type: "meeting:left", running: run.current });
-      if (run.current === MEETING) yield* run.stop();
-    });
-    try { yield* over; } catch (error) { log({ type: "meeting:failed", error: error instanceof Error ? error.message : String(error) }); }
-    stream.close("The call ended.");
+ *  it does and for as long as it is open. And what the person asks of the call on now, which only that call hears:
+ *  between calls nothing listens. */
+export function meetings({ run, session }: { run: Execution; session: Session }): {
+  join(stream: LiveStream): Operation<void>;
+  handlers: Handlers<Command>;
+} {
+  const thinkingToggled = createChannel<void, void>();
+  return {
+    handlers: { *toggle_thinking() { yield* thinkingToggled.send(); } },
+    join: function* join(stream) {
+      // A stream opened only to read an answer aloud never carries the reader's track, and is never a meeting.
+      if (!(yield* joins(stream, READER))) return;
+      if (run.busy) return stream.close("A call can start once the run settles.");
+      const writer = (yield* Trace.get()) ?? new NullTraceWriter();
+      const parent = (yield* TraceParent.get()) ?? null;
+      const log = (event: { type: `meeting:${string}` } & Record<string, unknown>): void =>
+        writeTrace(writer, parent, { ...event, stream: stream.address } as TraceBody);
+      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled));
+      // The stream going ends the meeting; the meeting going, to other work or a failure, ends the stream.
+      yield* ensure(function* () {
+        log({ type: "meeting:left", running: run.current });
+        if (run.current === MEETING) yield* run.stop();
+      });
+      try { yield* over; } catch (error) { log({ type: "meeting:failed", error: error instanceof Error ? error.message : String(error) }); }
+      stream.close("The call ended.");
+    },
   };
 }
 
-function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (event: { type: `meeting:${string}` } & Record<string, unknown>) => void): Operation<void> {
+function* meeting(
+  stream: LiveStream, session: Session, run: Execution, trace: (event: { type: `meeting:${string}` } & Record<string, unknown>) => void,
+  thinkingToggled: Channel<void, void>,
+): Operation<void> {
   const ctx = yield* Ctx.expect();
   const store = yield* Store.expect();
   // What the view is told of the meeting, beside what every agent of its pool says of itself on the same wire:
@@ -414,8 +425,23 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
       trace({ type: "meeting:voiceWarmed", error: error instanceof Error ? error.message : String(error) });
     }
   });
+  /** Whether the agent that talks thinks before it answers. A turn that thinks hands work on more surely and is
+   *  slower to begin, so each call starts without, and the person turns it on and off; its sub-agents always think.
+   *  A turn reads it as it is spawned. It is offered only when the model's template renders reasoning, which the
+   *  template says of a conversation it accepts: one with a turn of the person's. */
+  let thinks = false;
+  const offered = ctx.formatChatSync(JSON.stringify([{ role: "user", content: "Hello." }]), { enableThinking: true }).supportsThinking;
   // However the meeting ends, the log says that it did: a line missing after a session is a teardown that threw.
   yield* tell({ type: "meeting:open" });
+  yield* tell({ type: "meeting:thinking", on: thinks, offered });
+  const toggles = yield* thinkingToggled;
+  yield* spawn(function* () {
+    for (let next = yield* toggles.next(); !next.done; next = yield* toggles.next()) {
+      if (!offered) continue;
+      thinks = !thinks;
+      yield* tell({ type: "meeting:thinking", on: thinks, offered });
+    }
+  });
   yield* ensure(function* () {
     trace({ type: "meeting:ended" });
     yield* wire.send({ type: "meeting:closed" });
@@ -492,7 +518,8 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
     bargeIn = barged.resolve;
     // While the call still rings the agent is joining, whatever it is writing: the ring ends on its first words.
     if (pickedUp) yield* tell({ type: "meeting:participant", participant: "agent", doing: "thinking" });
-    const agent: Agent = yield* pool.spawn({ content: said, systemPrompt: introduced ? "" : identity, key: `turn-${n}`, speculative: true, ...(owed ? { ending: cut } : {}) });
+    const reasons = thinks;
+    const agent: Agent = yield* pool.spawn({ content: said, systemPrompt: introduced ? "" : identity, key: `turn-${n}`, speculative: true, enableThinking: reasons, ...(owed ? { ending: cut } : {}) });
     askedIn.set(agent.id, words);
     const seatedAt = Date.now();
     const reply = replyOf(agent.id);
@@ -510,6 +537,10 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
 
     /** When the last clause asked for is due to finish sounding, and how many clauses have been kept. */
     let lastPlayEnd = 0, kept = 0;
+    /** What the view is told of this turn: whether it thinks, what of it has been kept to be heard, and how it ended. */
+    const turnIs = (ended: MeetingTurnEnd | null): Operation<void> =>
+      tell({ type: "meeting:turn", agentId: agent.id, thinks: reasons, said: reply.clauses.slice(0, kept).map((clause) => clause.text).join(" "), ended });
+    yield* turnIs(null);
     /** Each clause in its turn: the voice is asked for it its first sound before the clause before it is due to end,
      *  and it is kept, the agent's branch taking the fork that holds it, when it is due to begin sounding: once its
      *  first sound can have reached the view, or all of it has, and the clause before it has ended. A barge-in before
@@ -544,6 +575,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
           }
           kept = i + 1;
           trace({ type: "meeting:clause", n, agentId: agent.id, index: i, step: "kept" });
+          yield* turnIs(null);
           // Once the call is answered, a turn is speaking from its first clause kept. Until then the call rings,
           // and it is answered when the page says the greeting has sounded.
           if (i === 0 && pickedUp) yield* tell({ type: "meeting:participant", participant: "agent", doing: "speaking" });
@@ -612,6 +644,7 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
     const ms = (then: number | undefined): number | null => (then ? then - heardAt : null);
     const endedAs = outcome.kept === "dropped" ? "dropped" : outcome.kept === "fast-forward" ? "fastForwarded" : "notKept";
     trace({ type: "meeting:turnEnded", n, agentId: agent.id, outcome: endedAs, ...(endedAs === "notKept" ? { why: String(outcome.why ?? "") } : {}), barged: bargedAt !== null, clausesKept: kept });
+    yield* turnIs(endedAs !== "fastForwarded" ? "dropped" : bargedAt !== null ? "cut" : "kept");
     return outcome.kept === "dropped";
   }
 
@@ -689,10 +722,10 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
   // opens, is told who the agent that talks is, and once it is kept every turn forks below that. A sub-agent forks
   // from the spine, and is told who it is by its own prompt. The fork is pruned with the spine when the call ends.
   yield* withSpine(
-    { parent: session.trunk ?? undefined, systemPrompt: "", ...(tools.length > 0 ? { tools } : {}), enableThinking: false },
+    { parent: session.trunk ?? undefined, systemPrompt: "", ...(tools.length > 0 ? { tools } : {}) },
     function* (spine) {
       commonSpine = spine;
-      const pool = yield* agentPool({ parent: spine.forkSync(), tools, terminal: report, pruneOnReturn: true, enableThinking: false, policy, orchestrate });
+      const pool = yield* agentPool({ parent: spine.forkSync(), tools, terminal: report, pruneOnReturn: true, policy, orchestrate });
       trace({ type: "meeting:closed", agents: pool.agents.length, failure: pool.failure?.message ?? null, totalTokens: pool.totalTokens });
     },
   );

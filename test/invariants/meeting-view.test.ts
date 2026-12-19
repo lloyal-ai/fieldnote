@@ -30,3 +30,41 @@ test("a meeting that says nothing of joining does not ring: only the meeting's w
 test("a meeting that has closed has nothing left to ring", () => {
   assert.equal(selectMeeting(fold([OPEN, agentIs("joining"), { type: "meeting:closed" }])), null);
 });
+
+test("the call shows whether its agent thinks before answering, as the meeting last said", () => {
+  assert.equal(selectMeeting(fold([OPEN]))?.thinking, false);
+  assert.equal(selectMeeting(fold([OPEN, { type: "meeting:thinking", on: true, offered: true }]))?.thinking, true);
+  assert.equal(selectMeeting(fold([OPEN, { type: "meeting:thinking", on: true, offered: true }, { type: "meeting:thinking", on: false, offered: true }]))?.thinking, false);
+});
+
+test("thinking is offered only once the meeting says the model can, and never for one that cannot", () => {
+  assert.equal(selectMeeting(fold([OPEN]))?.thinkingOffered, false, "nothing is offered before the meeting has said");
+  assert.equal(selectMeeting(fold([OPEN, { type: "meeting:thinking", on: false, offered: true }]))?.thinkingOffered, true);
+  assert.equal(selectMeeting(fold([OPEN, { type: "meeting:thinking", on: false, offered: false }]))?.thinkingOffered, false);
+});
+
+test("the agent that talks is shown turn by turn: what it reasoned when it reasoned, what it said, each call it made, and whether it was cut", () => {
+  const events = [
+    OPEN,
+    { type: "agent:spawn", agentId: 7, key: "turn-1" },
+    { type: "meeting:turn", agentId: 7, thinks: true, said: "", ended: null },
+    { type: "agent:produce", agentId: 7, text: "They want a lookup.", tokenCount: 5 },
+    { type: "agent:produce", agentId: 7, text: "</think>\n\nI'll check.", tokenCount: 9 },
+    { type: "meeting:turn", agentId: 7, thinks: true, said: "I'll check.", ended: null },
+    { type: "agent:tool_call", agentId: 7, tool: "create_task", args: JSON.stringify({ tasks: [{ task: "Find it" }] }) },
+    { type: "meeting:turn", agentId: 7, thinks: true, said: "I'll check.", ended: "kept" },
+    { type: "agent:spawn", agentId: 8, key: "turn-2" },
+    { type: "meeting:turn", agentId: 8, thinks: false, said: "", ended: null },
+    { type: "agent:produce", agentId: 8, text: "Hello there, nice", tokenCount: 4 },
+    { type: "meeting:turn", agentId: 8, thinks: false, said: "Hello there,", ended: "cut" },
+  ] as unknown as WorkflowEvent[];
+  const turns = selectMeeting(fold(events))?.turns ?? [];
+  assert.equal(turns.length, 2);
+  assert.equal(turns[0]?.thought, "They want a lookup.");
+  assert.equal(turns[0]?.said, "I'll check.");
+  assert.equal(turns[0]?.calls.length, 1, "its call to start a task");
+  assert.equal(turns[0]?.ended, "kept");
+  assert.equal(turns[1]?.thought, null, "a turn that answered at once reasoned nothing");
+  assert.equal(turns[1]?.said, "Hello there,");
+  assert.equal(turns[1]?.ended, "cut");
+});

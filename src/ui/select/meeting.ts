@@ -1,7 +1,7 @@
 /** a meeting in the person's language. Who is in it and what each
  *  is doing, every agent a task was delegated to with the steps of its work, and what was said. */
 import type { AgentRuntime, AppState } from "../state.js";
-import type { MeetingDoing, MeetingTaskState } from "../../protocol.js";
+import type { MeetingDoing, MeetingTaskState, MeetingTurnEnd } from "../../protocol.js";
 import { doing, resultMeta, timelineOf } from "./inquiry.js";
 
 /** An agent a task was delegated to, as the feed shows it. */
@@ -23,9 +23,30 @@ export interface MeetingAgent {
   found: string | null;
 }
 
+/** A turn of the agent the person talks to, as its row shows it. */
+export interface MeetingTurn {
+  id: number;
+  /** What it reasoned before it answered; null for a turn that answered at once. */
+  thought: string | null;
+  /** Whether it is reasoning now. */
+  thinkingNow: boolean;
+  /** What of it was kept to be heard. */
+  said: string;
+  /** Each call it made, in one line. */
+  calls: string[];
+  /** How it ended; null while it is under way. */
+  ended: MeetingTurnEnd | null;
+}
+
 export interface MeetingView {
   /** What the agent the person talks to is doing now. */
   agent: MeetingDoing;
+  /** Whether it thinks before it answers. */
+  thinking: boolean;
+  /** Whether the person can have it think: its model renders reasoning. */
+  thinkingOffered: boolean;
+  /** Its turns, in the order they were taken. */
+  turns: MeetingTurn[];
   /** Whether the call is still ringing: the meeting has said its agent is joining, and nothing else of it since. */
   ringing: boolean;
   agents: MeetingAgent[];
@@ -50,6 +71,21 @@ const stepsOf = (a: AgentRuntime): string[] =>
     : item.kind === "tool_result" ? [resultMeta(item)]
     : []);
 
+/** A turn of the agent that talks: its reasoning, when it reasoned, is what its stream held before the reasoning
+ *  closed; a turn that answered at once reasoned nothing, whatever its stream holds. */
+function turnOf(a: AgentRuntime, turn: { thinks: boolean; said: string; ended: MeetingTurnEnd | null }): MeetingTurn {
+  const items = timelineOf(a);
+  const thought = items.flatMap((item) => (item.kind === "think" && item.body.trim() ? [item.body.trim()] : [])).join("\n\n");
+  return {
+    id: a.id,
+    thought: turn.thinks ? thought : null,
+    thinkingNow: turn.thinks && a.phase === "thinking" && a.currentThinkId !== null,
+    said: turn.said,
+    calls: items.flatMap((item) => (item.kind === "tool_call" ? [`${doing(item.tool)} ${item.argsSummary}`.trim()] : [])),
+    ended: turn.ended,
+  };
+}
+
 const foundBy = (a: AgentRuntime): string | null => {
   const report = [...timelineOf(a)].reverse().find((item) => item.kind === "report");
   return report?.kind === "report" && report.body.trim() ? report.body.trim() : null;
@@ -72,6 +108,11 @@ export const selectMeeting = (app: AppState): MeetingView | null => {
       found: a && task.state === "done" ? foundBy(a) : null,
     };
   });
+  // The agent that talks is a new agent each turn, on no task: its turns are those the meeting has told of.
+  const turns = [...meeting.roster.agents.values()].flatMap((a) => {
+    const turn = a.taskIndex === null ? meeting.turns[a.id] : undefined;
+    return turn ? [turnOf(a, turn)] : [];
+  });
   const agent = meeting.doing.agent ?? "listening";
-  return { agent, ringing: agent === "joining", agents };
+  return { agent, ringing: agent === "joining", thinking: meeting.thinking, thinkingOffered: meeting.thinkingOffered, turns, agents };
 };

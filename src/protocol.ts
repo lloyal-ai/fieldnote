@@ -151,7 +151,10 @@ export type LexiconCommand =
   | { type: "add_lexicon_term"; term: string; heardAs?: string[] }
   | { type: "remove_lexicon_term"; term: string };
 
-export type Command = VoiceCommand | VideoCommand | LiveCommand | BriefCommand | LibraryCommand | RunCommand | LexiconCommand | SettingsCommand<Config> | { type: "quit" };
+/** What the person asks of the call on now: that its agent think before it answers, or stop. */
+export type MeetingCommand = { type: "toggle_thinking" };
+
+export type Command = VoiceCommand | VideoCommand | LiveCommand | BriefCommand | LibraryCommand | RunCommand | LexiconCommand | MeetingCommand | SettingsCommand<Config> | { type: "quit" };
 
 // ── Events ───────────────────────────────────────────────────────
 
@@ -217,16 +220,23 @@ export type MeetingTaskState = "delegated" | "cancelled" | "done" | "failed";
 /** What a participant of a meeting is doing now, as its tile shows it. An agent is `joining` from the moment the
  *  call is placed until it has picked up: the call rings, and nobody is heard yet. */
 export type MeetingDoing = "joining" | "listening" | "thinking" | "speaking";
+/** How a turn of the agent that talks ended: kept whole, kept as far as it was heard begin before the person talked
+ *  over it, or dropped with nothing of it heard. */
+export type MeetingTurnEnd = "kept" | "cut" | "dropped";
 
 /** What the app says of a meeting beside what its agents say of themselves: that one is on; each task it has
  *  delegated, by the number its agent's key carries (`task-<n>`), with the words of the task and where it
  *  stands; what each participant is doing now; and what each said, in the order it was said. A participant is
- *  named as the stream names it: `user` is the person, `agent` the agent they talk to. */
+ *  named as the stream names it: `user` is the person, `agent` the agent they talk to. And of the agent that talks:
+ *  whether it thinks before it answers, and whether its model can at all (`offered`), and each of its turns, by its
+ *  agent, as far as it has been heard. */
 export type MeetingEvent =
   | { type: "meeting:open" }
   | { type: "meeting:closed" }
   | { type: "meeting:task"; task: number; words: string; state: MeetingTaskState }
-  | { type: "meeting:participant"; participant: string; doing: MeetingDoing };
+  | { type: "meeting:participant"; participant: string; doing: MeetingDoing }
+  | { type: "meeting:thinking"; on: boolean; offered: boolean }
+  | { type: "meeting:turn"; agentId: number; thinks: boolean; said: string; ended: MeetingTurnEnd | null };
 
 export type WorkflowEvent = VoiceEvent | VideoEvent | LiveEvent | AgentEvent | BriefEvent | LibraryEvent | LexiconEvent | SettingsEvent<Config, Origin> | HostResourcesEvent | MeetingEvent;
 

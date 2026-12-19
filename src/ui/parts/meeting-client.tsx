@@ -416,6 +416,16 @@ export function ShareIcon({ size = 18 }: { size?: number }): ReactElement {
   );
 }
 
+/** A lamp, for an agent that thinks before it answers. */
+export function ThinkIcon({ size = 18 }: { size?: number }): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6.6 12.5c0-1.7-2.6-2.7-2.6-5.6a5 5 0 0 1 10 0c0 2.9-2.6 3.9-2.6 5.6z" />
+      <path d="M7 15.2h4" />
+    </svg>
+  );
+}
+
 /** One participant: its video or its avatar, its name with a struck microphone when it is not heard, what it is
  *  doing, and a ring while it speaks. The ring's colour is always set whole, so a ring that goes out goes out. */
 export function Tile({ participant: p, size = "full" }: { participant: Participant; size?: "full" | "strip" }): ReactElement {

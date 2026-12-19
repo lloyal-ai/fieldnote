@@ -89,7 +89,8 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   // A live stream the view opens: the speech service speaks what it is asked to, and what the view's microphone
   // hears is said back as it is heard. A stream the reader is heard on is a meeting. In development every stream
   // is kept, each of its tracks stored as a recording.
-  const live = yield* useLiveCommands({ wire, ...words, join: meetings({ run, session }), ...(runner.dev ? { retain: "always" as const } : {}) });
+  const calls = meetings({ run, session });
+  const live = yield* useLiveCommands({ wire, ...words, join: calls.join, ...(runner.dev ? { retain: "always" as const } : {}) });
   const library = yield* openLibrary(() => runner.config().sources.outputDir, { events, registry, wire, run, abilities });
   const brief = briefs({ session, library, run, wire, config: runner.config, research });   // hand it another planner or writer here
   yield* wire.send({ type: "weights:done" });   // ready: the model is resident and the abilities are enabled
@@ -101,7 +102,7 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   // What happens when a handler throws, a command has no handler, or the run can no longer be trusted is rig's
   // (`serveDefaults`); what this app gives up on a failed handler is its own: the run in flight.
   if (runner.initialQuery) yield* brief.submit(runner.initialQuery);
-  yield* serveCommands<Command>(commands, [brief, library, voice, video, live, lexiconCommands({ wire, lexicon }), settings({ runner, registry, store, wire, abilities, config })],
+  yield* serveCommands<Command>(commands, [brief, library, voice, video, live, calls, lexiconCommands({ wire, lexicon }), settings({ runner, registry, store, wire, abilities, config })],
     serveDefaults({ wire, run, abandon: brief.abortRun }));
 }
 
