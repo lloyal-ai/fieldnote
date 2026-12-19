@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clauseOf, clauseHeld } from "../../src/harness/meeting.js";
+import { clauseOf, heldClause } from "../../src/harness/meeting.js";
 
 /** The clauses a reply is cut into when it is written a word at a time. */
 function clauses(reply: string): string[] {
@@ -44,14 +44,15 @@ test("a short list is not chopped at each of its commas", () => {
 });
 
 /** The clauses the meeting speaks when a reply is sampled a token at a time: a stretch ends when the reply so far
- *  holds a whole clause, and what it holds is what is spoken; the token that showed the clause had ended begins the
- *  next stretch. */
+ *  holds a whole clause, and that clause is what is spoken; what the reply holds past it, and the token that showed
+ *  the clause had ended, begin the next. */
 function spokenFrom(tokens: string[]): string[] {
   const out: string[] = [];
   let pending = "";
   for (const token of tokens) {
     const after = pending + token;
-    if (pending && clauseHeld(pending, after, out.length === 0)) { out.push(pending.trim()); pending = token; } else pending = after;
+    const clause = pending ? heldClause(pending, after, out.length === 0) : null;
+    if (clause !== null) { out.push(clause.trim()); pending = pending.slice(clause.length) + token; } else pending = after;
   }
   return [...out, pending.trim()];
 }
@@ -62,4 +63,6 @@ test("a clause is spoken whole when the token that ends it also carries what fol
   assert.deepEqual(spokenFrom(["I've", " sent", " a", " request", ", ", "and", " it", " is", " on", " its", " way", "."]), ["I've sent a request,", "and it is on its way."]);
   // Tokens that keep the stop and the break apart are cut as before.
   assert.deepEqual(spokenFrom(["Hello", ".", "\n\n", "How", " are", " you", "?"]), ["Hello.", "How are you?"]);
+  // One that carries the stop and the start of the next word: the word is spoken whole, in the clause it begins.
+  assert.deepEqual(spokenFrom(["Hello", ". H", "ow", " are", " you", "?"]), ["Hello.", "How are you?"]);
 });

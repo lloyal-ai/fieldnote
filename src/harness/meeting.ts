@@ -64,13 +64,13 @@ export function clauseOf(text: string, first: boolean): [string, string] | null 
   const clause = text.match(/^([\s\S]*[,;:—–])\s+(\S*)$/);
   return clause && words(clause[1]!) >= COMMA_ENDS_A_CLAUSE_OF[first ? "first" : "later"] ? [clause[1]!, clause[2]!] : null;
 }
-/** Whether the reply so far holds a whole clause, now that what is being written shows one has ended. `after` is the
- *  reply with the token just written at its end. What is spoken is what the reply so far holds, so a token that
- *  carries the clause's own stop with what follows it (`.\n\n`) ends nothing: the stretch ends at the token after,
- *  once the stop is written. */
-export function clauseHeld(pending: string, after: string, first: boolean): boolean {
+/** The clause to speak, once what is being written shows one has ended and the reply so far holds all of it; null
+ *  until then. `after` is the reply with the token just written at its end. A token that carries the clause's own
+ *  stop (`.\n\n`) ends nothing: the clause is spoken at the token after, once its stop is written. What the reply
+ *  holds past the clause (the start of the next word, from a token like `. H`) is the next clause's. */
+export function heldClause(pending: string, after: string, first: boolean): string | null {
   const cut = clauseOf(after, first);
-  return cut !== null && pending.startsWith(cut[0]);
+  return cut !== null && pending.startsWith(cut[0]) ? cut[0] : null;
 }
 const speakable = (text: string): string => text.replace(/[*#`_>|<]/g, " ").replace(/\s+/g, " ").trim();
 
@@ -377,9 +377,10 @@ function* meeting(
       const opener = text.trim();
       const beginsCall = after.calls > before.calls
         || (opener !== "" && agent.fmt.grammarTriggers.some((trigger) => typeof trigger.value === "string" && trigger.value.trim().startsWith(opener)));
-      if (!beginsCall && !clauseHeld(pending, after.content.slice(reply.cutAt), reply.clauses.length === 0)) return false;
-      if (!say(reply, pending)) return false;
-      reply.cutAt = before.content.length;
+      // A call takes everything written before it; a clause, only itself.
+      const clause = beginsCall ? pending : heldClause(pending, after.content.slice(reply.cutAt), reply.clauses.length === 0);
+      if (clause === null || !say(reply, clause)) return false;
+      reply.cutAt += clause.length;
       return true;
     } catch (error) {
       trace({ type: "meeting:policyFailed", agentId: agent.id, error: error instanceof Error ? error.message : String(error) });
