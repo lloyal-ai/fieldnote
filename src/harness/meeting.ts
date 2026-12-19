@@ -64,6 +64,14 @@ export function clauseOf(text: string, first: boolean): [string, string] | null 
   const clause = text.match(/^([\s\S]*[,;:—–])\s+(\S*)$/);
   return clause && words(clause[1]!) >= COMMA_ENDS_A_CLAUSE_OF[first ? "first" : "later"] ? [clause[1]!, clause[2]!] : null;
 }
+/** Whether the reply so far holds a whole clause, now that what is being written shows one has ended. `after` is the
+ *  reply with the token just written at its end. What is spoken is what the reply so far holds, so a token that
+ *  carries the clause's own stop with what follows it (`.\n\n`) ends nothing: the stretch ends at the token after,
+ *  once the stop is written. */
+export function clauseHeld(pending: string, after: string, first: boolean): boolean {
+  const cut = clauseOf(after, first);
+  return cut !== null && pending.startsWith(cut[0]);
+}
 const speakable = (text: string): string => text.replace(/[*#`_>|<]/g, " ").replace(/\s+/g, " ").trim();
 
 /** A clause of a reply: when it was asked for, when all of it had been sent, and how long it sounds. */
@@ -369,8 +377,7 @@ function* meeting(
       const opener = text.trim();
       const beginsCall = after.calls > before.calls
         || (opener !== "" && agent.fmt.grammarTriggers.some((trigger) => typeof trigger.value === "string" && trigger.value.trim().startsWith(opener)));
-      const cut = beginsCall ? null : clauseOf(after.content.slice(reply.cutAt), reply.clauses.length === 0);
-      if (!beginsCall && !cut) return false;
+      if (!beginsCall && !clauseHeld(pending, after.content.slice(reply.cutAt), reply.clauses.length === 0)) return false;
       if (!say(reply, pending)) return false;
       reply.cutAt = before.content.length;
       return true;
