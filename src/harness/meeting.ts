@@ -31,7 +31,7 @@
  * what it was, so a task it hands on can name it, and every sub-agent started after is told it as the source that
  * reads it lists it: every source that reads such things is in the call from its start for that.
  */
-import { call, createQueue, each, ensure, race, sleep, spawn, withResolvers } from "effection";
+import { call, createQueue, each, ensure, race, scoped, sleep, spawn, withResolvers } from "effection";
 import type { Operation } from "effection";
 import type { Branch, Session } from "@lloyal-labs/sdk";
 import { Ctx, Events, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
@@ -510,11 +510,14 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
 
     /** When the last clause asked for is due to finish sounding, and how many clauses have been kept. */
     let lastPlayEnd = 0, kept = 0;
-    /** Each clause in its turn: the voice's first sound before the clause before it is due to end, it is kept, the
-     *  agent's branch taking the fork that holds it, and it is spoken. The agent is then stepped again, for the clause
-     *  after. The turn is spoken once the last clause is due to have sounded. When a clause is due to end is reckoned
-     *  here, from when it was asked for and how long it is: the view says how far it has played only as each piece of
-     *  sound ends, which is too late to ask for the next clause in time. */
+    /** Each clause in its turn: the voice is asked for it its first sound before the clause before it is due to end,
+     *  and it is kept, the agent's branch taking the fork that holds it, when it is due to begin sounding: once its
+     *  first sound can have reached the view, or all of it has, and the clause before it has ended. A barge-in before
+     *  then leaves it on the fork, which the turn's end discards, so the conversation never holds a clause the reader
+     *  did not hear begin. The agent is then stepped again, for the clause after. The turn is spoken once the last
+     *  clause is due to have sounded. When a clause is due to end is reckoned here, from when it was asked for and how
+     *  long it is: the view says how far it has played only as each piece of sound ends, which is too late to ask for
+     *  the next clause in time. */
     function* spokenOut(): Operation<null> {
       for (let i = 0; ; i++) {
         while (i >= reply.clauses.length) { if (reply.written) break; yield* reply.wake.next(); }
@@ -522,21 +525,31 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
         if (!clause) break;
         const wait = lastPlayEnd - VOICE_FIRST_SOUND_MS - Date.now();
         if (wait > 0) yield* sleep(wait);
-        try {
-          yield* pool.keep(agent);
-        } catch (error) {
-          // The pool has ended this agent meanwhile: there is nothing left of it to speak.
-          if (error instanceof FastForwardRefused) break;
-          throw error;
-        }
-        kept = i + 1;
-        trace({ type: "meeting:clause", n, agentId: agent.id, index: i, step: "kept" });
-        // Once the call is answered, a turn is speaking from its first clause kept. Until then the call rings,
-        // and it is answered when the page says the greeting has sounded.
-        if (i === 0 && pickedUp) yield* tell({ type: "meeting:participant", participant: "agent", doing: "speaking" });
         clause.calledAt = Date.now();
         trace({ type: "meeting:clause", n, agentId: agent.id, index: i, step: "asked" });
-        const spoken = yield* stream.speak(clause.text);
+        // The clause's speech belongs to its turn here: however this ends, nothing of it is still being made after.
+        const spoken = yield* scoped(function* () {
+          const speaking = yield* spawn(() => stream.speak(clause.text));
+          yield* race([speaking, sleep(VOICE_FIRST_SOUND_MS)]);
+          const due = lastPlayEnd - Date.now();
+          if (due > 0) yield* sleep(due);
+          try {
+            yield* pool.keep(agent);
+          } catch (error) {
+            // The pool has ended this agent meanwhile: nothing more of it is said, and what it was saying goes.
+            if (!(error instanceof FastForwardRefused)) throw error;
+            yield* speaking.halt();
+            yield* stream.hush();
+            return null;
+          }
+          kept = i + 1;
+          trace({ type: "meeting:clause", n, agentId: agent.id, index: i, step: "kept" });
+          // Once the call is answered, a turn is speaking from its first clause kept. Until then the call rings,
+          // and it is answered when the page says the greeting has sounded.
+          if (i === 0 && pickedUp) yield* tell({ type: "meeting:participant", participant: "agent", doing: "speaking" });
+          return yield* speaking;
+        });
+        if (!spoken) break;
         clause.sentAt = Date.now();
         trace({ type: "meeting:clause", n, agentId: agent.id, index: i, step: "sent", requestId: spoken.requestId, startSample: spoken.startSample, endSample: spoken.endSample });
         clause.secs = (spoken.endSample - spoken.startSample) / (stream.tracks.get(spoken.track)?.sampleRate ?? 24_000);
@@ -560,14 +573,14 @@ function* meeting(stream: LiveStream, session: Session, run: Execution, trace: (
     }
 
     let outcome: Record<string, unknown>;
-    // A turn still being written is dropped whole when the reader went on talking before any of the reply began
-    // to be spoken: what they said is carried into the next one. So is one that says what a sub-agent found,
-    // however far it had got: its first words alone are not what was found, and it is said again when there is
-    // room to. A turn that has finished writing always joins the conversation.
+    // A turn is dropped whole when the reader went on talking before any of the reply was due to sound, whether
+    // its agent was still writing or had finished: what they said is carried into the next one, so the
+    // conversation never holds a turn nobody heard answered. So is one still being written that says what a
+    // sub-agent found, however far it had got: its first words alone are not what was found, and it is said again
+    // when there is room to. Its agent is pruned: what it wrote is not kept.
     const alive = agent.status === "active" || agent.status === "awaiting_tool";
-    if (bargedAt !== null && alive && (kept === 0 || heard === null)) {
-      run.cancel(agent.id);
-      yield* pool.waitFor(agent);
+    if (bargedAt !== null && (kept === 0 || (alive && heard === null))) {
+      yield* pool.prune(agent);
       outcome = { kept: "dropped" };
     } else {
       // The turn is over: the spine takes what the agent's branch holds, which is the turn as it was asked and

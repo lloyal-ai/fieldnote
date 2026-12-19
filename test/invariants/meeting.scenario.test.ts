@@ -108,13 +108,8 @@ test("the call rings until the greeting has sounded, and each clause is asked fo
       yield* Services.set({ ...((yield* Services.get()) ?? {}), speech: voice });
       yield* harness(ctx, events, commands);
     },
-    utterances: [{ kind: "text", text: "Hello, this is Fieldnote. What can I do for you?" }],
-    // The meeting reads a reply as it is written. A template's parser reads plain prose written so far as the
-    // content so far; the rig's scripted parse answers a partial read with nothing, so it is told the same here.
-    instrument: (ctx) => {
-      const whole = ctx.parseChatOutput.bind(ctx);
-      ctx.parseChatOutput = (output, format, opts) => (opts?.isPartial ? { content: output, reasoningContent: "", toolCalls: [] } : whole(output, format, opts));
-    },
+    // The meeting reads a reply as it is written: the greeting is written a word at a time.
+    utterances: [{ kind: "text", text: "Hello, this is Fieldnote. What can I do for you?", inWords: true }],
     script: [
       { send: { type: "live:open", requestId: "call-1" } },
       {
@@ -149,6 +144,7 @@ test("the call rings until the greeting has sounded, and each clause is asked fo
   assert.ok(at(clause("asked")) >= 0 && firstSound >= 0, "the clause was asked for and sounded");
   assert.ok(at(clause("asked")) < firstSound, "asked before any of its sound was made");
   assert.equal(typeof (run.trace[at(clause("sent"))] as { requestId?: unknown }).requestId, "string", "the request it was spoken as is on its sent step");
+
 });
 
 /** A transcriber that listens, as live's own tests fake one: a piece of sound whose first sample is not zero is
@@ -204,7 +200,10 @@ const longVoice: Speech = {
   }),
 };
 
-test("a turn talked over and kept leaves the next turn to close it with the cut ending", async () => {
+/** A call whose greeting the person talks over, `after` ms once it has begun to sound: they talk for 0.9 s, then are
+ *  quiet for 0.8 s, a tenth of a second at a time, and what they said is the next turn. The greeting is two clauses
+ *  of two seconds each. Resolves once that next turn is over, with the call's trace. */
+async function talkedOver(after: number): Promise<Record<string, unknown>[]> {
   let handOver: ((stream: string, channel: EngineChannel) => void) | undefined;
   const shell: LiveChannels = { onChannel(listener) { handOver = listener; return () => { handOver = undefined; }; } };
   let sounded = 0;
@@ -215,10 +214,9 @@ test("a turn talked over and kept leaves the next turn to close it with the cut 
     const played = sounded;
     setTimeout(() => view.say({ type: "played", track: "agent", sample: played }), 5);
   });
-  /** The person talks over the agent for 0.9 s, then is quiet for 0.8 s, a tenth of a second at a time. */
   const talkOver = (): void => {
     const pieces = [...Array.from({ length: 9 }, () => new Float32Array(1600).fill(1)), ...Array.from({ length: 8 }, () => new Float32Array(1600))];
-    pieces.forEach((pcm, i) => setTimeout(() => view.say({ type: "audio", track: "user", startSample: i * 1600, pcm }), 1 + i));
+    pieces.forEach((pcm, i) => setTimeout(() => view.say({ type: "audio", track: "user", startSample: i * 1600, pcm }), after + 1 + i));
   };
 
   const run = await runHarness({
@@ -227,14 +225,11 @@ test("a turn talked over and kept leaves the next turn to close it with the cut 
       yield* Services.set({ ...((yield* Services.get()) ?? {}), speech: longVoice, transcription: listening(), "transcription-turn-detection": sureTurns });
       yield* harness(ctx, events, commands);
     },
+    // The meeting reads a reply as it is written: each turn is written a word at a time.
     utterances: [
-      { kind: "text", text: "Hello, this is Fieldnote. What can I do for you today?" },
-      { kind: "text", text: "Sure, I can look into that." },
+      { kind: "text", text: "Hello, this is Fieldnote. What can I do for you today?", inWords: true },
+      { kind: "text", text: "Sure, I can look into that.", inWords: true },
     ],
-    instrument: (ctx) => {
-      const whole = ctx.parseChatOutput.bind(ctx);
-      ctx.parseChatOutput = (output, format, opts) => (opts?.isPartial ? { content: output, reasoningContent: "", toolCalls: [] } : whole(output, format, opts));
-    },
     script: [
       { send: { type: "live:open", requestId: "call-1" } },
       {
@@ -245,21 +240,126 @@ test("a turn talked over and kept leaves the next turn to close it with the cut 
           return true;
         },
       },
-      // The greeting has sounded: the person talks over it.
+      // The greeting has begun to sound: the person talks over it.
       { on: (ev) => { if (ev.type !== "meeting:participant" || ev.doing !== "speaking") return false; talkOver(); return true; } },
       // The next turn begins, and is over once the agent listens again.
       { on: (ev) => ev.type === "meeting:participant" && ev.doing === "thinking" },
       { on: (ev) => ev.type === "meeting:participant" && ev.doing === "listening" },
     ],
   });
+  return run.trace as unknown as Record<string, unknown>[];
+}
 
-  const trace = run.trace as unknown as Record<string, unknown>[];
-  const ended = (n: number) => trace.find((e) => e.type === "meeting:turnEnded" && e.n === n);
+const turnOf = (trace: Record<string, unknown>[]) => {
   const started = (n: number) => trace.find((e) => e.type === "meeting:turnStarted" && e.n === n);
-  const keptAs = (n: number) => trace.find((e) => e.type === "spine:fastForward" && e.agentId === started(n)?.agentId);
+  return {
+    started,
+    ended: (n: number) => trace.find((e) => e.type === "meeting:turnEnded" && e.n === n),
+    keptAs: (n: number) => trace.find((e) => e.type === "spine:fastForward" && e.agentId === started(n)?.agentId),
+  };
+};
+
+test("a turn talked over and kept leaves the next turn to close it with the cut ending", async () => {
+  const { started, ended, keptAs } = turnOf(await talkedOver(0));
   assert.equal(ended(0)?.barged, true, "the greeting was talked over");
   assert.equal(ended(0)?.outcome, "fastForwarded", "and kept, with what was spoken of it");
   assert.equal(started(1)?.from, "reader", "the person's words were the next turn");
   assert.equal(keptAs(0)?.ending, undefined, "the cut turn writes no ending of its own");
   assert.equal(keptAs(1)?.ending, "…", "the next turn closed the cut one with the ending");
+});
+
+test("a clause the voice was asked for, talked over before it was due to sound, is not kept", async () => {
+  // Cut in near the end of the greeting's first clause: the voice has been asked for the second, which is due to
+  // begin once the first has ended.
+  const trace = await talkedOver(1750);
+  const { ended, keptAs } = turnOf(trace);
+  const at = (match: (e: Record<string, unknown>) => boolean): number => trace.findIndex(match);
+  const askedForSecond = at((e) => e.type === "meeting:clause" && e.n === 0 && e.index === 1 && e.step === "asked");
+  const barged = at((e) => e.type === "meeting:bargeIn" && e.n === 0);
+  assert.ok(askedForSecond >= 0 && askedForSecond < barged, "the person cut in after the voice was asked for the second clause");
+  assert.equal(ended(0)?.outcome, "fastForwarded", "the greeting was kept, with what was spoken of it");
+  assert.equal(ended(0)?.clausesKept, 1, "one clause had begun to sound");
+  const held = ((keptAs(0)?.records as { kind: string; text?: string }[] | undefined) ?? []).map((r) => r.text ?? "").join("");
+  assert.match(held, /Fieldnote/, "the conversation holds the clause that sounded");
+  assert.doesNotMatch(held, /today/, "and not the one the person never heard");
+});
+
+/** A voice that takes 0.3 s to make its first sound, then two seconds of it, for whatever it is asked to say. */
+const slowVoice: Speech = {
+  sampleRate: 24_000,
+  speak: () => resource<Subscription<Float32Array, { samples: number }>>(function* (provide) {
+    let made = 0;
+    yield* provide({
+      *next() {
+        yield* sleep(made === 0 ? 300 : 0);
+        if (made === 2) return { done: true, value: { samples: 2 * 24_000 } };
+        made += 1;
+        return { done: false, value: new Float32Array(24_000).fill(0.1) };
+      },
+    });
+  }),
+};
+
+test("a reply talked over before any of it was due to sound is dropped, its words carried into the next turn, even when it had finished writing", async () => {
+  let handOver: ((stream: string, channel: EngineChannel) => void) | undefined;
+  const shell: LiveChannels = { onChannel(listener) { handOver = listener; return () => { handOver = undefined; }; } };
+  let sounded = 0;
+  const view = viewEnd((message) => {
+    const sent = message as { type?: string; track?: string; pcm?: Float32Array };
+    if (sent.type !== "audio" || sent.track !== "agent") return;
+    sounded += sent.pcm?.length ?? 0;
+    const played = sounded;
+    setTimeout(() => view.say({ type: "played", track: "agent", sample: played }), 5);
+  });
+  /** The person's voice, on one count of samples across the call: tenths of a second of speech, then of quiet. */
+  let at = 0;
+  const speak = (after: number, speech: number, quiet: number): void => {
+    const pieces = [...Array.from({ length: speech }, () => new Float32Array(1600).fill(1)), ...Array.from({ length: quiet }, () => new Float32Array(1600))];
+    pieces.forEach((pcm, i) => { const startSample = at + i * 1600; setTimeout(() => view.say({ type: "audio", track: "user", startSample, pcm }), after + 1 + i); });
+    at += pieces.length * 1600;
+  };
+
+  const run = await runHarness({
+    harness: function* (ctx, events, commands) {
+      yield* LiveChannelsCtx.set(shell);
+      yield* Services.set({ ...((yield* Services.get()) ?? {}), speech: slowVoice, transcription: listening(), "transcription-turn-detection": sureTurns });
+      yield* harness(ctx, events, commands);
+    },
+    utterances: [
+      { kind: "text", text: "Hello, this is Fieldnote.", inWords: true },
+      { kind: "text", text: "Sure, I can look into that.", inWords: true },
+      { kind: "text", text: "Of course.", inWords: true },
+    ],
+    script: [
+      { send: { type: "live:open", requestId: "call-1" } },
+      {
+        on: (ev) => {
+          if (ev.type !== "live:opened") return false;
+          handOver?.(ev.stream, view.channel);
+          view.say({ type: "track", track: "user", participant: "user", sampleRate: 16_000 });
+          return true;
+        },
+      },
+      // The greeting is over: the person asks something.
+      { on: (ev) => { if (ev.type !== "meeting:participant" || ev.doing !== "listening") return false; speak(0, 9, 8); return true; } },
+      // The reply is written at once and asked of the voice; the person goes on talking before any of it sounds.
+      { on: (ev) => { if (ev.type !== "meeting:participant" || ev.doing !== "thinking") return false; speak(150, 9, 8); return true; } },
+      // What they said becomes the next turn, which is over once the agent listens again.
+      { on: (ev) => ev.type === "meeting:participant" && ev.doing === "listening" },
+      { on: (ev) => ev.type === "meeting:participant" && ev.doing === "thinking" },
+      { on: (ev) => ev.type === "meeting:participant" && ev.doing === "listening" },
+    ],
+  });
+
+  const trace = run.trace as unknown as Record<string, unknown>[];
+  const { started, ended, keptAs } = turnOf(trace);
+  const written = (n: number) => trace.find((e) => e.type === "meeting:clause" && e.n === n && e.step === "written");
+  const barged = trace.findIndex((e) => e.type === "meeting:bargeIn" && e.n === 1);
+  assert.ok(barged >= 0 && trace.indexOf(written(1)!) < barged, "the reply had been written when the person went on talking");
+  assert.equal(ended(1)?.clausesKept, 0, "none of it was due to have sounded");
+  assert.equal(ended(1)?.outcome, "dropped", "the turn is dropped, not kept as an empty reply");
+  assert.equal(keptAs(1), undefined, "nothing of it reached the conversation");
+  const pruned = trace.findIndex((e) => e.type === "branch:prune" && e.branchHandle === started(1)?.agentId && e.agentId === undefined);
+  assert.ok(pruned >= 0 && pruned < trace.indexOf(started(2)!), "its agent's branch was let go before the next turn");
+  assert.match(String(started(2)?.said), new RegExp(String(started(1)?.said).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "what the person said in it was carried into the next turn");
 });
