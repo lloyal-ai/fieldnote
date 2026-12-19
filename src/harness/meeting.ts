@@ -614,12 +614,12 @@ function* meeting(
 
     let outcome: Record<string, unknown>;
     // A turn is dropped whole when the reader went on talking before any of the reply was due to sound, whether
-    // its agent was still writing or had finished: what they said is carried into the next one, so the
-    // conversation never holds a turn nobody heard answered. So is one still being written that says what a
-    // sub-agent found, however far it had got: its first words alone are not what was found, and it is said again
-    // when there is room to. Its agent is pruned: what it wrote is not kept.
-    const alive = agent.status === "active" || agent.status === "awaiting_tool";
-    if (bargedAt !== null && (kept === 0 || (alive && heard === null))) {
+    // its agent was still writing or had finished, so the conversation never holds a turn nobody heard answered:
+    // what the reader said in it is carried into the next one, and what a sub-agent found is said when there is
+    // room to. Its agent is pruned: what it wrote is not kept. A turn talked over once some of it had sounded is
+    // kept with what was heard, whatever it answered: what it was asked stays in the conversation whole, all of a
+    // sub-agent's findings included, so the agent can go on from where the reader stopped it.
+    if (bargedAt !== null && kept === 0) {
       yield* pool.prune(agent);
       outcome = { kept: "dropped" };
     } else {
@@ -712,8 +712,8 @@ function* meeting(
         const dropped = yield* turn(pool, pieces[pieces.length - 1]!, running.length > 0 ? render("meeting.turn", { running, said }) : said, n, words);
         carried = dropped ? said : "";
       } else {
-        // Nobody is talking and something has come back: the agent says what came of it. Talked over while it was
-        // still being written, it waits its turn again.
+        // Nobody is talking and something has come back: the agent says what came of it. Talked over before any of
+        // it was due to sound, it waits its turn again.
         const done = found.shift()!;
         if (yield* turn(pool, null, render("meeting.found", done), n)) found.unshift(done);
       }
