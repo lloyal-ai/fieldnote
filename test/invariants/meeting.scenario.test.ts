@@ -315,6 +315,14 @@ test("a clause the voice was asked for, talked over before it was due to sound, 
   assert.doesNotMatch(held, /today/, "and not the one the person never heard");
 });
 
+test("the agent that talks is told the day and the time the call began, by this machine's clock", async () => {
+  const trace = await talkedOver(0);
+  const greeting = trace.find((e) => e.type === "prompt:format" && e.role === "agentSuffix" && String(e.messages).includes('"role":"system"'));
+  const system = (JSON.parse(String(greeting?.messages ?? "[]")) as { role: string; content: string }[]).find((m) => m.role === "system")?.content ?? "";
+  const place = Intl.DateTimeFormat().resolvedOptions().timeZone.split("/").pop()!.replaceAll("_", " ");
+  assert.match(system, new RegExp(`Today's date: [A-Z][a-z]+day, \\d{1,2} [A-Z][a-z]+ ${new Date().getFullYear()}\\. The call began at \\d{1,2}:\\d{2} [ap]m, ${place} time\\.$`));
+});
+
 test("a greeting talked over while it was still being written keeps what the person heard of it", async () => {
   const trace = await talkedOver(0, { greeting: "Hello, this is Fieldnote. I can look things up for you. What can I do for you today?" });
   const { ended, keptAs } = turnOf(trace);

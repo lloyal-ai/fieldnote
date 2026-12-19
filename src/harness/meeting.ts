@@ -82,6 +82,14 @@ const VOICE_FIRST_SOUND_MS = 500;
 /** The track the agent speaks on: the harness's own voice. */
 const VOICE = "agent";
 
+/** When a call began, as the agent that talks is told it: the day and the time by this machine's clock, and the
+ *  place that clock keeps time for. */
+const begun = (at: Date): { date: string; time: string; place: string } => ({
+  date: at.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+  time: at.toLocaleTimeString("en-GB", { hour: "numeric", minute: "2-digit", hour12: true }),
+  place: Intl.DateTimeFormat().resolvedOptions().timeZone.split("/").pop()!.replaceAll("_", " "),
+});
+
 /** One agent's reply as it is written: how much of the stretch it is writing has been cut into clauses, its
  *  clauses in order, and whether it has finished writing. */
 interface Reply { cutAt: number; clauses: Clause[]; written: boolean; wake: ReturnType<typeof createQueue<void, never>>; n?: number; agentId?: number }
@@ -722,8 +730,9 @@ function* meeting(
 
   // What the agent is told a delegated task can reach: each source by the name and the one sentence its ability gives.
   const told = sources.map((source) => ({ name: source.manifest.protocol.name, useWhen: source.manifest.protocol.useWhen }));
-  // Who the agent that talks is: the conversation ability, with what a sub-agent can reach, in the app's frame.
-  const identity = render("meeting.system", { conversation: renderAgentPreamble(conversation, { sources: told }) });
+  // Who the agent that talks is: the conversation ability, with what a sub-agent can reach, and when the call began,
+  // in the app's frame.
+  const identity = render("meeting.system", { conversation: renderAgentPreamble(conversation, { sources: told }), ...begun(new Date(openedAt)) });
   trace({ type: "meeting:opened", tools: tools.map((tool) => tool.name), sources: told.map((source) => source.name), warm: session.trunk !== null, sequences: store.available });
   // The spine is what every agent of the call shares: the tools, decoded once, with no words of anyone's, while the
   // call rings. The conversation grows on a fork of it, which adds nothing to it: the greeting, spawned as the pool

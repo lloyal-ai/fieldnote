@@ -24,7 +24,7 @@ const systemFiles = fs.readdirSync(DIR).filter((f) => f.endsWith(".system.eta"))
 const INPUTS: Record<string, Record<string, unknown>> = {
   "answer.system": {},
   "clarify": { questions: ["one?", "two?"] },
-  "meeting.system": { conversation: "how the conversation ability holds a call" },   // who the agent that talks is, told with its first turn kept
+  "meeting.system": { conversation: "how the conversation ability holds a call", date: "Saturday, 19 December 2026", time: "7:55 pm", place: "Melbourne" },   // who the agent that talks is, and when the call began, told with its first turn kept
   "meeting.found": { task: "T", findings: "what came of it", movedOn: false },
   "meeting.task": { tool: "report" },
   "meeting.asked": { task: "T", words: "what the reader said" },   // a task, with the reader's own words
@@ -101,10 +101,12 @@ test("a finding brings the talk back to what was asked only when the talk has mo
   assert.ok(!still.includes("sentences") && !still.includes("what this is about"));
 });
 
-test("the agent that talks is who the conversation ability says, inside the app's frame", () => {
-  assert.equal(render("meeting.system", { conversation: "CONVERSATION." }, { onMissing: strict }), "CONVERSATION.");
+test("the agent that talks is who the conversation ability says, told the day and the time the call began, inside the app's frame", () => {
+  const input = { conversation: "CONVERSATION.", date: "Saturday, 19 December 2026", time: "7:55 pm", place: "Melbourne" };
+  const told = "CONVERSATION.\n\nToday's date: Saturday, 19 December 2026. The call began at 7:55 pm, Melbourne time.";
+  assert.equal(render("meeting.system", input, { onMissing: strict }), told);
   instructed("PURPOSE.", "ANSWERS.", () => {
-    assert.equal(render("meeting.system", { conversation: "CONVERSATION." }), "PURPOSE.\n\nCONVERSATION.\n\nANSWERS.");
+    assert.equal(render("meeting.system", input), `PURPOSE.\n\n${told}\n\nANSWERS.`);
   });
 });
 

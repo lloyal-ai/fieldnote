@@ -1,2 +1,5 @@
 <% layout("./framed", { writesTheAnswer: true }) %>
-<%~ it.conversation %>
+<%~ [
+  it.conversation,
+  `Today's date: ${it.date}. The call began at ${it.time}, ${it.place} time.`,
+].join("\n\n") %>
