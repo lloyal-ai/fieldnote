@@ -198,7 +198,7 @@ export function* settle(spine: Branch, ask: Inputs, plan: PlanResult, evidence: 
 function keepingReports(orchestrate: Orchestrator, output: Output<string>, tasks: readonly ResearchTask[], keep: Keep): Orchestrator {
   const keyOf = new Map<Agent, string | undefined>();   // the task each requested agent was spawned for
   const keeping = (ctx: PoolContext): PoolContext => ({
-    get spine() { return ctx.spine; },
+    ...ctx,
     *spawn(spec) {
       const agent = yield* ctx.spawn(spec);
       keyOf.set(agent, spec.key);
@@ -211,21 +211,24 @@ function keepingReports(orchestrate: Orchestrator, output: Output<string>, tasks
       if (index !== null && findings?.trim()) keep(index, tasks[index]?.description ?? "", findings);
       return final;
     },
-    extendSpine: (userContent, assistantContent) => ctx.extendSpine(userContent, assistantContent),
-    canFit: (tokens) => ctx.canFit(tokens),
   });
   return (ctx) => orchestrate(keeping(ctx));
 }
 
 /** A strategy, run as it is, with a note kept of what it commits to the spine. Nothing else can say whether the
  *  settling agent already attends a finding: a strategy is free to commit every finding, some, or none. */
-function watchingTheSpine(orchestrate: Orchestrator): { orchestrate: Orchestrator; committed: Map<string, number> } {
+export function watchingTheSpine(orchestrate: Orchestrator, output: Output<string>): { orchestrate: Orchestrator; committed: Map<string, number> } {
   const committed = new Map<string, number>();   // how many times each text was committed: two inquiries can say the same words
   const watched = (ctx: PoolContext): PoolContext => ({
-    get spine() { return ctx.spine; },
-    spawn: (spec) => ctx.spawn(spec),
-    waitFor: (agent) => ctx.waitFor(agent),
-    canFit: (tokens) => ctx.canFit(tokens),
+    ...ctx,
+    *fastForwardSpine(agent) {
+      const moved = yield* ctx.fastForwardSpine(agent);
+      if (moved > 0) {
+        const findings = output.read({ result: agent.result });
+        if (findings?.trim()) committed.set(findings, (committed.get(findings) ?? 0) + 1);
+      }
+      return moved;
+    },
     *extendSpine(userContent, assistantContent) {
       const grew = yield* ctx.extendSpine(userContent, assistantContent);
       if (grew > 0) committed.set(assistantContent, (committed.get(assistantContent) ?? 0) + 1);
@@ -292,7 +295,7 @@ export function* write(trunk: Branch | null, ask: Inputs, plan: PlanResult, stag
   return yield* withSpine<Written>(
     { parent: trunk ?? undefined, systemPrompt: renderSpine({ abilities: sources, reference: ask.sources }), tools },
     function* (spine) {
-      const strategy = watchingTheSpine(keepingReports(s.inquire(ask, tasks, specFor), s.output, tasks, s.keep));
+      const strategy = watchingTheSpine(keepingReports(s.inquire(ask, tasks, specFor), s.output, tasks, s.keep), s.output);
       const pool = yield* agentPool({
         parent: spine, tools, terminal: s.output.tool, attachments: ask.sources,
         budget, guards: ask.guards, hooks: sources.length > 0 ? [EVIDENCE_FIRST] : [], acceptFreeText: ask.direct,

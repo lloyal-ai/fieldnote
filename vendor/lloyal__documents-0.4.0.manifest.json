@@ -1,0 +1,16 @@
+{
+  "name": "lloyal/documents",
+  "version": "0.4.0",
+  "entry": "lloyal__documents-0.4.0.tgz",
+  "signature": "c0QObAnsKAVWe46yCaCA0ailtO0A0b/NVva0iL2YO77z1aRR8404aAPHyZWt7xnxHDsDdj9LS0J0xlpHmLx8Dw==",
+  "integrity": "sha512-SizIJu+MW+e2/UszhIsuCeLWXG+5zNQYx6zRrOBfn/FxaE21qARizTXG062Y/FojdNMasXRejU4LnGkClWztuA==",
+  "publisherKeyId": "lloyal-platform-2026-q2",
+  "sizeBytes": 24005,
+  "peerDependencies": {
+    "@lloyal-labs/lloyal-agents": ">=7.0.0-0 <9.0.0",
+    "@lloyal-labs/media": ">=0.5.0-0 <0.6.0",
+    "@lloyal-labs/rig": ">=6.0.0-0 <9.0.0",
+    "effection": "^4.2.0"
+  },
+  "importName": "@lloyal-labs/documents-ability"
+}

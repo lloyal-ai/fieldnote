@@ -1,0 +1,16 @@
+{
+  "name": "lloyal/media",
+  "version": "0.1.0",
+  "entry": "lloyal__media-0.1.0.tgz",
+  "signature": "3lcoltkXRrjF3jA+2j1/NdvWOswd03GwxqNUXl4xweYmSV1tIq2NxUlxrwGmmB3enDIHw3mfgO++F5p123bHAw==",
+  "integrity": "sha512-B7ZIFWKG5xUydpzmlW2PJ/CIj8p8pqBiRK5EFAk/wjDzllj/91sxW1DPxYTsCdgOni1EW4exwZRQZafsUHCxyQ==",
+  "publisherKeyId": "lloyal-platform-2026-q2",
+  "sizeBytes": 13952,
+  "peerDependencies": {
+    "@lloyal-labs/lloyal-agents": ">=8.0.0-0 <9.0.0",
+    "@lloyal-labs/media": ">=0.5.0-0 <0.6.0",
+    "@lloyal-labs/rig": ">=8.0.0-0 <9.0.0",
+    "effection": "^4.2.0"
+  },
+  "importName": "@lloyal-labs/media-ability"
+}

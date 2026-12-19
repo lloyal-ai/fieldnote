@@ -1,0 +1,15 @@
+{
+  "name": "lloyal/conversation",
+  "version": "0.1.0",
+  "entry": "lloyal__conversation-0.1.0.tgz",
+  "signature": "+X+Ui39yMtHDMKe7mmp+cVkXpxTwPRRWnuM/g+pUq4VRym65Z1WAZXaMn+7mlv6ew5RZJYtssnYFexjsmF5yAw==",
+  "integrity": "sha512-rkRjIN7LT+6wxLCeKhv7HXEpnI0+CmybYEY3gN271QftVT3DAB2i8Nw/TKbTanCHLDaUkYBDaNntlBNj/n827w==",
+  "publisherKeyId": "lloyal-platform-2026-q2",
+  "sizeBytes": 13459,
+  "peerDependencies": {
+    "@lloyal-labs/lloyal-agents": ">=8.0.0-0 <9.0.0",
+    "@lloyal-labs/rig": ">=8.0.0-0 <9.0.0",
+    "effection": "^4.2.0"
+  },
+  "importName": "@lloyal-labs/conversation-ability"
+}

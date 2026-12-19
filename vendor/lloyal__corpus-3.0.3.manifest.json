@@ -1,0 +1,16 @@
+{
+  "name": "lloyal/corpus",
+  "version": "3.0.3",
+  "entry": "lloyal__corpus-3.0.3.tgz",
+  "signature": "ujLE6kAkRNA9vnJKbORZgQIg7YxYq0OxCZoEx0ZwhgRiL30BuVGQwafAclssvWLJv+Deu/E0o3N9q/6QFmM4DQ==",
+  "integrity": "sha512-cdTmZcFLO0WrxTMB5ih1K6ctRbrCa6SNK/x+P77z757Bk/KhRrMGMvVrn+8Tsr6FhMrsyLWylyhBndtxUEjlqw==",
+  "publisherKeyId": "lloyal-platform-2026-q2",
+  "sizeBytes": 20832,
+  "peerDependencies": {
+    "@lloyal-labs/lloyal-agents": ">=7.0.0-0 <9.0.0",
+    "@lloyal-labs/lloyal.node": ">=4.0.0-0 <5.0.0",
+    "@lloyal-labs/rig": ">=6.0.0-0 <9.0.0",
+    "effection": "^4.2.0"
+  },
+  "importName": "@lloyal-labs/corpus-ability"
+}
