@@ -52,6 +52,7 @@ app.whenReady().then(() => {
       preload: join(__dirname, "../preload/preload.mjs"),
       page: join(__dirname, "../renderer/index.html"),
       title: APP.name,
+      media: true,
       window: { backgroundColor: color.ground },
     });
     win.on("closed", () => { win = null; });

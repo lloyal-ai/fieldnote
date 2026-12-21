@@ -88,6 +88,8 @@ export interface CallHeard {
   connected: boolean;
   muted: boolean;
   cameraOn: boolean;
+  /** Whether the person is sharing their screen. */
+  sharing?: boolean;
   /** Who else is on the call now, by name, besides the person and whoever they called. */
   present: readonly string[];
   /** Messages in the chat a screen reader is told of as they arrive, by who wrote them. */
@@ -163,10 +165,45 @@ export function announcement(was: CallHeard, now: CallHeard): string {
     !was.connected && now.connected ? "Connected." : "",
     was.muted !== now.muted ? (now.muted ? "Muted." : "Unmuted.") : "",
     was.cameraOn !== now.cameraOn ? (now.cameraOn ? "Camera on." : "Camera off.") : "",
+    was.sharing !== now.sharing ? (now.sharing ? "Sharing screen." : "Stopped sharing screen.") : "",
     ...now.present.filter((name) => !was.present.includes(name)).map((name) => `${name} joined.`),
     ...was.present.filter((name) => !now.present.includes(name)).map((name) => `${name} left.`),
     ...now.messages.filter((message) => !seen.has(message.id)).map((message) => `${message.who} wrote in the chat.`),
   ].filter(Boolean).join(" ");
+}
+
+/** The video source a call should carry after a camera/screen change. */
+export type MeetingVideoSource = "camera" | "screen";
+
+export interface VideoPlanInput {
+  /** The person wants their camera on. */
+  cameraOn: boolean;
+  /** Their local camera stream has a video track. */
+  cameraReady: boolean;
+  /** A screen share is open locally. */
+  screenOn: boolean;
+  /** What the call is carrying now. */
+  active: MeetingVideoSource | null;
+  /** Whether the call can carry video here. */
+  videoAvailable: boolean;
+}
+
+export interface VideoPlan {
+  /** What the call should carry after the change. */
+  active: MeetingVideoSource | null;
+  /** Source to start when the active source changes to one of the two. */
+  start?: MeetingVideoSource;
+  /** Whether the active source should be stopped. */
+  stop: boolean;
+}
+
+/** Resolve which video source the call should carry: screen while sharing, otherwise camera when on and ready;
+ *  nothing when video is unavailable or neither source is ready. */
+export function planVideo({ cameraOn, cameraReady, screenOn, active, videoAvailable }: VideoPlanInput): VideoPlan {
+  const wanted: MeetingVideoSource | null = !videoAvailable ? null : screenOn ? "screen" : cameraOn && cameraReady ? "camera" : null;
+  if (wanted === active) return { active: wanted, stop: false };
+  if (wanted === null) return { active: null, stop: true };
+  return { active: wanted, start: wanted, stop: false };
 }
 
 /** How a gallery of `count` tiles is laid out: as square as it can be, wider than tall. */
