@@ -21,6 +21,7 @@ registerContentScheme();
 let win: BrowserWindow | null = null;
 let engine: Engine<Command, AppState> | null = null;
 let screenBorder: BrowserWindow[] = [];
+let screenHud: BrowserWindow | null = null;
 
 /** An ambient glowing border on every display while the person shares their screen. */
 function showScreenBorder(): void {
@@ -58,12 +59,54 @@ function showScreenBorder(): void {
     );
     screenBorder.push(overlay);
   }
+
+  const primary = screen.getPrimaryDisplay();
+  const width = 272, height = 48;
+  const hud = new BrowserWindow({
+    x: primary.bounds.x + Math.round((primary.bounds.width - width) / 2),
+    y: primary.bounds.y + 18,
+    width, height,
+    transparent: true, frame: false, resizable: false, movable: false, hasShadow: false,
+    focusable: false, skipTaskbar: true, alwaysOnTop: true, show: false, acceptFirstMouse: true,
+    webPreferences: { preload: join(__dirname, "../preload/preload.mjs"), contextIsolation: true, sandbox: false },
+  });
+  hud.setAlwaysOnTop(true, "screen-saver");
+  hud.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  hud.setContentProtection(true);
+  const hudHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+    html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; font-family: system-ui, sans-serif; }
+    .hud {
+      box-sizing: border-box; width: 100%; height: 100%; display: flex; align-items: center; gap: 10px;
+      padding: 0 10px 0 14px; border-radius: 999px; background: rgba(24,24,28,.86);
+      border: 1px solid rgba(255,255,255,.14); box-shadow: 0 8px 28px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.08);
+      color: #f6f6f3; font-size: 13px; letter-spacing: .01em; -webkit-user-select: none; user-select: none;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: ${accent}; flex: none;
+      box-shadow: 0 0 0 3px rgba(221,107,74,.22), 0 0 14px rgba(221,107,74,.8); animation: pulse 2.4s ease-in-out infinite; }
+    .label { flex: 1; white-space: nowrap; }
+    button {
+      font: 600 12px system-ui, sans-serif; color: #f6f6f3; background: rgba(255,255,255,.10);
+      border: 1px solid rgba(255,255,255,.16); border-radius: 999px; padding: 5px 11px; cursor: pointer;
+    }
+    button:hover { background: rgba(221,107,74,.28); border-color: rgba(221,107,74,.65); }
+    @keyframes pulse { 50% { opacity: .45; transform: scale(.86); } }
+    @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+  </style></head><body><div class="hud"><span class="dot"></span><span class="label">Sharing screen</span><button id="stop">Stop</button></div>
+  <script>document.getElementById('stop').addEventListener('click', function () { window.fieldnote.stopSharing(); });</script>
+  </body></html>`;
+  hud.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(hudHtml)}`).then(
+    () => { if (!hud.isDestroyed()) hud.showInactive(); },
+    () => undefined,
+  );
+  screenHud = hud;
 }
 
 function hideScreenBorder(): void {
   const overlays = screenBorder;
   screenBorder = [];
   for (const overlay of overlays) if (!overlay.isDestroyed()) overlay.destroy();
+  if (screenHud && !screenHud.isDestroyed()) screenHud.destroy();
+  screenHud = null;
 }
 
 /** Send to the renderer only if the window is still alive (a destroyed window's `send` throws). */
@@ -107,6 +150,10 @@ app.whenReady().then(() => {
   ipcMain.on("fieldnote:screen-sharing", (_event, on: unknown) => {
     if (on === true) showScreenBorder();
     else hideScreenBorder();
+  });
+  ipcMain.on("fieldnote:screen-stop", () => {
+    hideScreenBorder();
+    if (win && !win.isDestroyed()) win.webContents.send("fieldnote:screen-stop");
   });
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) open();

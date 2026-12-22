@@ -160,6 +160,13 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
     setScreenStream(null);
     setScreenError(null);
   };
+
+  // The overlay HUD's Stop button asks the call to end sharing; it is a no-op on the web target.
+  useEffect(() => {
+    const fieldnote = (globalThis as { fieldnote?: { onScreenStop?: (listener: () => void) => () => void } }).fieldnote;
+    const off = fieldnote?.onScreenStop?.(() => { if (screenStream) stopSharing(); });
+    return () => { off?.(); };
+  }, [screenStream]);
   const { mute } = call;
   useEffect(() => { mute(ringing, "ringing"); }, [ringing, mute]);
   useRingback(ringing);
