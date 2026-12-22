@@ -188,7 +188,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
     },
     ...(screenStream ? [{
       key: "screen", name: "Your screen", avatar: <Initial letter="S" tint={YOU} />,
-      video: screenStream, mirrored: false,
+      doing: "Sharing",
     }] : []),
     ...working.map((agent): Participant => ({
       key: `task-${agent.task}`, name: subAgentName(agent), avatar: <Initial letter="S" tint={inquiryColor(agent.task - 1)} />,
