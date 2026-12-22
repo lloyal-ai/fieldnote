@@ -106,35 +106,45 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
     };
   }, [screenStream]);
 
-  const shareScreen = async (): Promise<void> => {
-    if (screenStream || screenPending || ringing || !call.videoAvailable) return;
+  const shareScreen = (): void => {
+    if (screenStream) { stopSharing(); return; }
+    if (screenPending || ringing || !call.videoAvailable) return;
     const devices = (globalThis as { navigator?: Navigator }).navigator?.mediaDevices;
     if (!devices?.getDisplayMedia) {
       setScreenError("This view cannot share a screen.");
       return;
     }
+    // Called directly in the click handler, before any state update, so Electron sees the user gesture.
+    let pending: Promise<MediaStream>;
+    try {
+      pending = devices.getDisplayMedia({ video: true, audio: false });
+    } catch (error) {
+      setScreenError(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+      return;
+    }
     setScreenPending(true);
     setScreenError(null);
-    try {
-      // Called directly from the click, so Electron sees the user gesture and video-only capture.
-      const opened = await devices.getDisplayMedia({ video: true, audio: false });
-      if (!alive.current || !callAlive.current) {
-        for (const track of opened.getTracks()) track.stop();
-        return;
-      }
-      if (opened.getVideoTracks().length === 0) {
-        for (const track of opened.getTracks()) track.stop();
-        setScreenError("The shared screen had no video.");
-        return;
-      }
-      setScreenStream(opened);
-    } catch (error) {
-      if (!alive.current) return;
-      if (error instanceof Error && error.name === "AbortError") return;
-      setScreenError(error instanceof Error && error.name === "NotAllowedError" ? "Screen sharing is not allowed for this app." : "The screen could not be shared.");
-    } finally {
+    void pending.then(
+      (opened) => {
+        if (!alive.current || !callAlive.current) {
+          for (const track of opened.getTracks()) track.stop();
+          return;
+        }
+        if (opened.getVideoTracks().length === 0) {
+          for (const track of opened.getTracks()) track.stop();
+          setScreenError("The shared screen had no video.");
+          return;
+        }
+        setScreenStream(opened);
+      },
+      (error: unknown) => {
+        if (!alive.current) return;
+        if (error instanceof Error && error.name === "AbortError") return;
+        setScreenError(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+      },
+    ).finally(() => {
       if (alive.current) setScreenPending(false);
-    }
+    });
   };
 
   const stopSharing = (): void => {
@@ -262,7 +272,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
               on={screenStream !== null}
               disabled={screenStream === null && (ringing || !call.videoAvailable || screenPending)}
               title={screenError ?? (screenPending ? "Choosing a screen…" : !call.videoAvailable && screenStream === null ? "Screen sharing is not available on this call" : undefined)}
-              onPress={() => { if (screenStream) stopSharing(); else void shareScreen(); }}
+              onPress={shareScreen}
             />
           </>}
           leave={<LeaveButton label={`End · ${clock(elapsed)}`} name="End call" title="End the call" onPress={call.stop} />}
