@@ -80,6 +80,13 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   const cameraTrack = camera.stream?.getVideoTracks()[0] ?? null;
   const screenTrack = screenStream?.getVideoTracks()[0] ?? null;
 
+  // The desktop shell frames the whole display with an ambient glow while sharing; the web target has none.
+  useEffect(() => {
+    const fieldnote = (globalThis as { fieldnote?: { screenSharing?: (on: boolean) => void } }).fieldnote;
+    fieldnote?.screenSharing?.(screenStream !== null);
+    return () => { fieldnote?.screenSharing?.(false); };
+  }, [screenStream]);
+
   // Keep one video source on the call: screen while sharing, otherwise camera when it is on and ready.
   useEffect(() => {
     const plan = planVideo({
