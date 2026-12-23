@@ -40,6 +40,7 @@ const INPUTS: Record<string, Record<string, unknown>> = {
   "meeting.nudge-look-first": { terminal: "report" },
   "meeting.nudge-read-once": {},   // the agent that talks reads where work stands once a turn
   "meeting.cut": {},   // what a reply the person talked over ends with, written by the turn after it
+  "meeting.frame": { source: "screen", at: "0m03.20s", detail: "e8befb123f1b" },   // a captured frame noted for a turn
   "inquiry.system": { preamble: "the source's preamble", takesSources: true, writesTheAnswer: false, tool: "report" },
   "plan": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [{ name: "web", useWhen: "for the web", toc: null }], coverage: null },
   "plan-flat": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [], coverage: null },

@@ -22,6 +22,12 @@ let win: BrowserWindow | null = null;
 let engine: Engine<Command, AppState> | null = null;
 let screenBorder: BrowserWindow[] = [];
 let screenHud: BrowserWindow | null = null;
+let watchingDisplays = false;
+
+function refreshScreenBorder(): void {
+  hideScreenBorder();
+  showScreenBorder();
+}
 
 /** An ambient glowing border on every display while the person shares their screen. */
 function showScreenBorder(): void {
@@ -67,7 +73,7 @@ function showScreenBorder(): void {
     y: primary.bounds.y + 18,
     width, height,
     transparent: true, frame: false, resizable: false, movable: false, hasShadow: false,
-    focusable: false, skipTaskbar: true, alwaysOnTop: true, show: false, acceptFirstMouse: true,
+    focusable: true, skipTaskbar: true, alwaysOnTop: true, show: false, acceptFirstMouse: true,
     webPreferences: { preload: join(__dirname, "../preload/preload.mjs"), contextIsolation: true, sandbox: false },
   });
   hud.setAlwaysOnTop(true, "screen-saver");
@@ -99,6 +105,12 @@ function showScreenBorder(): void {
     () => undefined,
   );
   screenHud = hud;
+  if (!watchingDisplays) {
+    screen.on("display-added", refreshScreenBorder);
+    screen.on("display-removed", refreshScreenBorder);
+    screen.on("display-metrics-changed", refreshScreenBorder);
+    watchingDisplays = true;
+  }
 }
 
 function hideScreenBorder(): void {
@@ -107,6 +119,12 @@ function hideScreenBorder(): void {
   for (const overlay of overlays) if (!overlay.isDestroyed()) overlay.destroy();
   if (screenHud && !screenHud.isDestroyed()) screenHud.destroy();
   screenHud = null;
+  if (watchingDisplays) {
+    screen.removeListener("display-added", refreshScreenBorder);
+    screen.removeListener("display-removed", refreshScreenBorder);
+    screen.removeListener("display-metrics-changed", refreshScreenBorder);
+    watchingDisplays = false;
+  }
 }
 
 /** Send to the renderer only if the window is still alive (a destroyed window's `send` throws). */

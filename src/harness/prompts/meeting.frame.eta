@@ -1,0 +1,1 @@
+[For you alone, never said aloud: a frame from the <%= it.source %> at <%= it.at %>.<% if (it.detail) { %> Latest detail image id: <%= it.detail %>.<% } %>]

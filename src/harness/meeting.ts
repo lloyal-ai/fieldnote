@@ -547,6 +547,7 @@ function* meeting(
     const sequencesBefore = store.available;
     const barged = withResolvers<number>();
     // While the call still rings the agent is joining, whatever it is writing: the ring ends on its first words.
+    const heardBeforePrefill = heardSince.length;
     if (heard && track && startSample !== undefined && endSample !== undefined) {
       const window = perception.utteranceWindow(heard, span);
       if (window) {
@@ -554,11 +555,18 @@ function* meeting(
         if (snapshot && snapshot.observations.length > 0) {
           const details = snapshot.moments.flatMap((m) => m.detailIds);
           const atMs = window.offsetMs;
-          const note = `[For you alone, never said aloud: a frame from the ${snapshot.source} at ${Math.floor(atMs / 60000)}m${((atMs % 60000) / 1000).toFixed(2)}s.${details.length > 0 ? ` Latest detail image id: ${details.at(-1)}.` : ""}]`;
+          const note = render("meeting.frame", {
+            source: snapshot.source,
+            at: `${Math.floor(atMs / 60000)}m${((atMs % 60000) / 1000).toFixed(2)}s`,
+            detail: details.at(-1) ?? "",
+          });
           if (visual) yield* visual.admitSnapshot(snapshot, note);
         }
       }
     }
+    // Speech that arrived while the visual context was being admitted belongs to the next turn, not this one:
+    // drop this turn before spawning so its reply cannot speak over the correction already waiting.
+    if (heardSince.length > heardBeforePrefill) return true;
     if (pickedUp) yield* tell({ type: "meeting:participant", participant: "agent", doing: "thinking" });
     const reasons = thinks;
     const agent: Agent = yield* pool.spawn({ content: said, systemPrompt: introduced ? "" : identity, key: `turn-${n}`, speculative: true, enableThinking: reasons, ...(owed ? { ending: cut } : {}) });

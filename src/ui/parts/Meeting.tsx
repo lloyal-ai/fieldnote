@@ -99,14 +99,19 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
     if (plan.stop) call.stopVideo();
     else if (plan.start === "screen" && screenTrack) call.startVideo({ source: "screen", track: screenTrack.clone() });
     else if (plan.start === "camera" && cameraTrack) call.startVideo({ source: "camera", track: cameraTrack.clone() });
-  }, [cameraOn, cameraTrack, screenTrack, call.video, call.videoAvailable]);
+  }, [cameraOn, cameraTrack, screenTrack, call.video, call.videoAvailable, call.phase]);
 
   // A screen share owns its stream: stopping it or its OS "Stop Sharing" bar ends the tracks and returns to camera.
   useEffect(() => {
     if (!screenStream) return undefined;
     const video = screenStream.getVideoTracks()[0];
+    if (!video || video.readyState === "ended") {
+      setScreenStream(null);
+      setScreenError(null);
+      return undefined;
+    }
     const ended = (): void => { setScreenStream(null); setScreenError(null); };
-    video?.addEventListener("ended", ended);
+    video.addEventListener("ended", ended);
     return () => {
       video?.removeEventListener("ended", ended);
       for (const track of screenStream.getTracks()) track.stop();
