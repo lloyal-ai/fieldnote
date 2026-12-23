@@ -34,13 +34,15 @@
 import { call, createChannel, createQueue, each, ensure, race, scoped, sleep, spawn, withResolvers } from "effection";
 import type { Channel, Operation } from "effection";
 import type { Branch, Session } from "@lloyal-labs/sdk";
-import { Ctx, Events, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
+import { Attachments, Ctx, Events, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
 import type { TraceBody } from "@lloyal-labs/lloyal-agents";
 import type { Agent, Orchestrator, PoolContext, Tool } from "@lloyal-labs/lloyal-agents";
 import type { LiveFact, LiveStream } from "@lloyal-labs/live";
+import { LivePerception } from "./perception.js";
 import { ability, abilityToc, citedReport, participating, renderAgentPreamble, renderSpine, service, useWire } from "@lloyal-labs/rig";
 import { CreateTasks, ReadTasks, Tasks } from "@lloyal-labs/conversation-ability";
 import type { Ability, Handlers } from "@lloyal-labs/rig";
+import { materialize } from "@lloyal-labs/media";
 import type { Attachment } from "@lloyal-labs/media";
 import type { Execution } from "@lloyal-labs/rig";
 import type { Command, MeetingTaskState, MeetingTurnEnd, WorkflowEvent } from "../protocol.js";
@@ -186,6 +188,27 @@ export function taskSeats(): {
   };
 }
 
+/** Oldest live media spans to evict from a spine ledger, leaving the newest `keep` media records. */
+function evictionSpans(ledger: readonly { kind: string; p0: number; p1: number }[], keep: number): Array<{ p0: number; p1: number }> {
+  const evicted = ledger
+    .filter((r) => r.kind === "evicted" && r.p1 > r.p0)
+    .map((r) => [r.p0, r.p1] as [number, number])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [a, b] of evicted) {
+    const last = merged[merged.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  const live = ledger.filter((r) => r.kind === "media" && r.p1 > r.p0 && !merged.some(([a, b]) => a <= r.p0 && b >= r.p1));
+  return live.slice(0, Math.max(0, live.length - keep)).map((r) => ({ p0: r.p0, p1: r.p1 }));
+}
+
+/** One frame group as the projector's video input: frames on their own relative timeline, no time marks. */
+function frameGroupInput(frames: readonly Uint8Array[], timestampsMs: readonly number[]) {
+  return { kind: "video" as const, frames: [...frames], timestampsMs: [...timestampsMs], timestampIntervalMs: 0 };
+}
+
 /** What the app does on a live stream: a stream that carries the reader's voice is a meeting, from the moment
  *  it does and for as long as it is open. And what the person asks of the call on now, which only that call hears:
  *  between calls nothing listens. */
@@ -222,6 +245,8 @@ function* meeting(
 ): Operation<void> {
   const ctx = yield* Ctx.expect();
   const store = yield* Store.expect();
+  const attachmentsStore = yield* Attachments.expect();
+  const perception = new LivePerception({ maxObservations: 128, maxTranscripts: 64, slots: 6, lookbackMs: 2_000 });
   // What the view is told of the meeting, beside what every agent of its pool says of itself on the same wire:
   // that it is on, each task and where it stands, what the agent that talks is doing, and what was said.
   const wire = yield* useWire<WorkflowEvent>();
@@ -478,6 +503,9 @@ function* meeting(
   // Everything heard since the last turn was taken is ONE turn: a reader who pauses mid-sentence is captioned in
   // pieces, and each piece is not a turn of its own.
   const heardSince: Extract<LiveFact, { type: "heard" }>[] = [];
+  /** Video tracks currently on the stream, by track name: their source (camera, screen). An ended track is gone:
+   *  the last frame of a source that is no longer shared must never be used as current context. */
+  const activeVideoTracks = new Map<string, string>();
   const somethingHeard = createQueue<void, void>();
   /** How far the view has sounded the agent's voice, as a count of its samples: what a turn's trace says was heard. */
   let played = 0;
@@ -486,10 +514,18 @@ function* meeting(
   yield* spawn(function* () {
     for (let next = yield* stream.facts.next(); !next.done; next = yield* stream.facts.next()) {
       const fact = next.value;
+      if (fact.type === "track" && fact.kind === "video") {
+        activeVideoTracks.set(fact.track, fact.source ?? fact.track);
+      } else if (fact.type === "frames") {
+        const track = stream.tracks.get(fact.track);
+        activeVideoTracks.set(fact.track, track?.source ?? fact.track);
+      } else if (fact.type === "end") {
+        activeVideoTracks.delete(fact.track);
+      }
+      perception.observeFact(fact, stream.tracks);
       if (fact.type === "heard" && (fact.text.trim() || (fact.attachments?.length ?? 0) > 0)) {
         // How sure the listener was that the turn had ended, and how long after its last word it said so: one it
         // was not sure of is said only after a longer quiet.
-        const track = stream.tracks.get(fact.track);
         heardSince.push(fact);
         somethingHeard.add();
       } else if (fact.type === "hearing" && fact.text.trim()) {
@@ -531,8 +567,35 @@ function* meeting(
     const spokeUntil = heard && track ? track.startedAt + (heard.endSample / track.sampleRate) * 1000 : heardAt;
     const sequencesBefore = store.available;
     const barged = withResolvers<number>();
-    bargeIn = barged.resolve;
     // While the call still rings the agent is joining, whatever it is writing: the ring ends on its first words.
+    if (heard && track) {
+      const startMs = track.startedAt + (heard.startSample / track.sampleRate) * 1000;
+      const endMs = track.startedAt + (heard.endSample / track.sampleRate) * 1000;
+      const activeSources = new Set(activeVideoTracks.values());
+      const recent = perception.recentObservations().filter((o) => o.timeMs <= endMs && activeSources.has(o.source));
+      const source = recent.at(-1)?.source;
+      if (source) {
+        const snapshot = perception.snapshotForUtterance({ source, startMs, endMs, lookbackMs: 2_000, slots: 6 });
+        if (snapshot.observations.length > 0) {
+          const details = snapshot.moments.flatMap((m) => m.detailIds);
+          const atMs = (heard.startSample / track.sampleRate) * 1000;
+          const note = `[For you alone, never said aloud: a frame from the ${source} at ${Math.floor(atMs / 60000)}m${((atMs % 60000) / 1000).toFixed(2)}s.${details.length > 0 ? ` Latest detail image id: ${details.at(-1)}.` : ""}]`;
+          const inputs = snapshot.observations.map((observation) => {
+            const prepared = materialize(attachmentsStore, observation.roots);
+            if (prepared.inputs.length !== observation.roots.length) {
+              throw new Error(`meeting: ${observation.id} materialized ${prepared.inputs.length} inputs for ${observation.roots.length} frame root(s)`);
+            }
+            if (prepared.inputs.length === 1) return prepared.inputs[0] as never;
+            return frameGroupInput(
+              prepared.inputs as Uint8Array[],
+              observation.timesMs.map((t) => t - observation.timeMs),
+            ) as never;
+          });
+          yield* pool.appendClosedTurnToSpine(note, inputs);
+          pool.stage(snapshot.observations.flatMap((o) => [...o.roots, o.detail]));
+        }
+      }
+    }
     if (pickedUp) yield* tell({ type: "meeting:participant", participant: "agent", doing: "thinking" });
     const reasons = thinks;
     const agent: Agent = yield* pool.spawn({ content: said, systemPrompt: introduced ? "" : identity, key: `turn-${n}`, speculative: true, enableThinking: reasons, ...(owed ? { ending: cut } : {}) });
@@ -542,6 +605,9 @@ function* meeting(
     reply.n = n; reply.agentId = agent.id;
     const from = heard ? "reader" : n === 0 ? "greeting" : "work";
     trace({ type: "meeting:turnStarted", n, agentId: agent.id, from, said, heard: heard ? [heard.id] : [] });
+    // The barge-in window opens with the reply, not with the perception prefill before it: the person
+    // finishing or restating their question while the frame is staged must not drop the answer before it starts.
+    bargeIn = barged.resolve;
 
     // The agent has stopped for good: what is left of its words is its last clause, whole on its fork.
     yield* spawn(function* () {
@@ -650,6 +716,9 @@ function* meeting(
       } catch (error) {
         outcome = { kept: false, why: error instanceof Error ? error.message : String(error) };
       }
+    }
+    for (const span of evictionSpans(pool.spine.ledger, 6)) {
+      yield* pool.evictMedia(span.p0, span.p1);
     }
     owed = owesEnding(owed, { kept: outcome.kept === "fast-forward", cut: bargedAt !== null && kept > 0 });
     replies.delete(agent.id);
