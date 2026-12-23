@@ -46,7 +46,7 @@
     "@lloyal-labs/documents-ability": "file:vendor/lloyal__documents-0.4.0.tgz",
     "@lloyal-labs/live": "^0.1.0",
     "@lloyal-labs/lloyal-agents": "^8.4.1",
-    "@lloyal-labs/lloyal.node": "^4.3.0",
+    "@lloyal-labs/lloyal.node": "^4.4.0",
     "@lloyal-labs/media": "^0.5.1",
     "@lloyal-labs/media-ability": "file:vendor/lloyal__media-0.1.0.tgz",
     "@lloyal-labs/rig": "^8.3.1",
