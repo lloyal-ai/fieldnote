@@ -32,17 +32,16 @@
  * reads it lists it: every source that reads such things is in the call from its start for that.
  */
 import { call, createChannel, createQueue, each, ensure, race, scoped, sleep, spawn, withResolvers } from "effection";
-import type { Channel, Operation } from "effection";
+import type { Channel, Operation, Subscription } from "effection";
 import type { Branch, Session } from "@lloyal-labs/sdk";
-import { Attachments, ClosedTurnRefused, Ctx, Events, EvictionRefused, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
+import { Attachments, Ctx, Events, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
 import type { TraceBody } from "@lloyal-labs/lloyal-agents";
 import type { Agent, Orchestrator, PoolContext, Tool } from "@lloyal-labs/lloyal-agents";
-import type { LiveFact, LiveStream } from "@lloyal-labs/live";
-import { LivePerception } from "./perception.js";
+import { liveVisualAttention } from "@lloyal-labs/live";
+import type { LiveFact, LiveJoinContext, LivePerception, LiveStream, VisualAttention } from "@lloyal-labs/live";
 import { ability, abilityToc, citedReport, participating, renderAgentPreamble, renderSpine, service, useWire } from "@lloyal-labs/rig";
 import { CreateTasks, ReadTasks, Tasks } from "@lloyal-labs/conversation-ability";
 import type { Ability, Handlers } from "@lloyal-labs/rig";
-import { materialize } from "@lloyal-labs/media";
 import type { Attachment } from "@lloyal-labs/media";
 import type { Execution } from "@lloyal-labs/rig";
 import type { Command, MeetingTaskState, MeetingTurnEnd, WorkflowEvent } from "../protocol.js";
@@ -118,8 +117,8 @@ function cameBack(result: string): string {
 const READER = "user";
 
 /** Whether a track joins a stream, read from its record: yes once it does, no when the stream ends first. */
-function* joins(stream: LiveStream, track: string): Operation<boolean> {
-  for (let next = yield* stream.facts.next(); !next.done; next = yield* stream.facts.next()) {
+function* joins(facts: Subscription<LiveFact, void>, track: string): Operation<boolean> {
+  for (let next = yield* facts.next(); !next.done; next = yield* facts.next()) {
     if (next.value.type === "track" && next.value.track === track) return true;
   }
   return false;
@@ -188,46 +187,28 @@ export function taskSeats(): {
   };
 }
 
-/** Oldest live media spans to evict from a spine ledger, leaving the newest `keep` media records. */
-function evictionSpans(ledger: readonly { kind: string; p0: number; p1: number }[], keep: number): Array<{ p0: number; p1: number }> {
-  const evicted = ledger
-    .filter((r) => r.kind === "evicted" && r.p1 > r.p0)
-    .map((r) => [r.p0, r.p1] as [number, number])
-    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const merged: Array<[number, number]> = [];
-  for (const [a, b] of evicted) {
-    const last = merged[merged.length - 1];
-    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
-    else merged.push([a, b]);
-  }
-  const live = ledger.filter((r) => r.kind === "media" && r.p1 > r.p0 && !merged.some(([a, b]) => a <= r.p0 && b >= r.p1));
-  return live.slice(0, Math.max(0, live.length - keep)).map((r) => ({ p0: r.p0, p1: r.p1 }));
-}
-
-/** One frame group as the projector's video input: frames on their own relative timeline, no time marks. */
-function frameGroupInput(frames: readonly Uint8Array[], timestampsMs: readonly number[]) {
-  return { kind: "video" as const, frames: [...frames], timestampsMs: [...timestampsMs], timestampIntervalMs: 0 };
-}
-
 /** What the app does on a live stream: a stream that carries the reader's voice is a meeting, from the moment
  *  it does and for as long as it is open. And what the person asks of the call on now, which only that call hears:
  *  between calls nothing listens. */
 export function meetings({ run, session }: { run: Execution; session: Session }): {
-  join(stream: LiveStream): Operation<void>;
+  join(stream: LiveStream, context: LiveJoinContext): Operation<void>;
   handlers: Handlers<Command>;
 } {
   const thinkingToggled = createChannel<void, void>();
   return {
     handlers: { *toggle_thinking() { yield* thinkingToggled.send(); } },
-    join: function* join(stream) {
+    join: function* join(stream, context) {
+      const { perception } = context;
+      if (!perception) return stream.close("This harness did not offer live perception.");
+      const facts = stream.facts;
       // A stream opened only to read an answer aloud never carries the reader's track, and is never a meeting.
-      if (!(yield* joins(stream, READER))) return;
+      if (!(yield* joins(facts, READER))) return;
       if (run.busy) return stream.close("A call can start once the run settles.");
       const writer = (yield* Trace.get()) ?? new NullTraceWriter();
       const parent = (yield* TraceParent.get()) ?? null;
       const log = (event: { type: `meeting:${string}` } & Record<string, unknown>): void =>
         writeTrace(writer, parent, { ...event, stream: stream.address } as TraceBody);
-      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled));
+      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts));
       // The stream going ends the meeting; the meeting going, to other work or a failure, ends the stream.
       yield* ensure(function* () {
         log({ type: "meeting:left", running: run.current });
@@ -241,12 +222,12 @@ export function meetings({ run, session }: { run: Execution; session: Session })
 
 function* meeting(
   stream: LiveStream, session: Session, run: Execution, trace: (event: { type: `meeting:${string}` } & Record<string, unknown>) => void,
-  thinkingToggled: Channel<void, void>,
+  thinkingToggled: Channel<void, void>, perception: LivePerception, facts: Subscription<LiveFact, void>,
 ): Operation<void> {
   const ctx = yield* Ctx.expect();
   const store = yield* Store.expect();
   const attachmentsStore = yield* Attachments.expect();
-  const perception = new LivePerception({ maxObservations: 128, maxTranscripts: 64, slots: 6, lookbackMs: 2_000 });
+  let visual: VisualAttention | null = null;
   // What the view is told of the meeting, beside what every agent of its pool says of itself on the same wire:
   // that it is on, each task and where it stands, what the agent that talks is doing, and what was said.
   const wire = yield* useWire<WorkflowEvent>();
@@ -503,26 +484,14 @@ function* meeting(
   // Everything heard since the last turn was taken is ONE turn: a reader who pauses mid-sentence is captioned in
   // pieces, and each piece is not a turn of its own.
   const heardSince: Extract<LiveFact, { type: "heard" }>[] = [];
-  /** Video tracks currently on the stream, by track name: their source (camera, screen). An ended track is gone:
-   *  the last frame of a source that is no longer shared must never be used as current context. */
-  const activeVideoTracks = new Map<string, string>();
   const somethingHeard = createQueue<void, void>();
   /** How far the view has sounded the agent's voice, as a count of its samples: what a turn's trace says was heard. */
   let played = 0;
   let bargeIn: ((at: number) => void) | null = null;
   let lastBargeHearing = "";
   yield* spawn(function* () {
-    for (let next = yield* stream.facts.next(); !next.done; next = yield* stream.facts.next()) {
+    for (let next = yield* facts.next(); !next.done; next = yield* facts.next()) {
       const fact = next.value;
-      if (fact.type === "track" && fact.kind === "video") {
-        activeVideoTracks.set(fact.track, fact.source ?? fact.track);
-      } else if (fact.type === "frames") {
-        const track = stream.tracks.get(fact.track);
-        activeVideoTracks.set(fact.track, track?.source ?? fact.track);
-      } else if (fact.type === "end") {
-        activeVideoTracks.delete(fact.track);
-      }
-      perception.observeFact(fact, stream.tracks);
       if (fact.type === "heard" && (fact.text.trim() || (fact.attachments?.length ?? 0) > 0)) {
         // How sure the listener was that the turn had ended, and how long after its last word it said so: one it
         // was not sure of is said only after a longer quiet.
@@ -579,35 +548,14 @@ function* meeting(
     const barged = withResolvers<number>();
     // While the call still rings the agent is joining, whatever it is writing: the ring ends on its first words.
     if (heard && track && startSample !== undefined && endSample !== undefined) {
-      const startMs = track.startedAt + (startSample / track.sampleRate) * 1000;
-      const endMs = track.startedAt + (endSample / track.sampleRate) * 1000;
-      const activeTracks = new Set(activeVideoTracks.keys());
-      const recent = perception.recentObservations().filter((o) => o.timeMs <= endMs && activeTracks.has(o.track));
-      const latest = recent.at(-1);
-      const source = latest?.source;
-      if (source && latest) {
-        const snapshot = perception.snapshotForUtterance({ source, track: latest.track, startMs, endMs, lookbackMs: 2_000, slots: 6 });
-        if (snapshot.observations.length > 0) {
+      const window = perception.utteranceWindow(heard, span);
+      if (window) {
+        const snapshot = perception.snapshotForUtterance({ startMs: window.startMs, endMs: window.endMs, lookbackMs: 2_000, slots: 6 });
+        if (snapshot && snapshot.observations.length > 0) {
           const details = snapshot.moments.flatMap((m) => m.detailIds);
-          const atMs = (startSample / track.sampleRate) * 1000;
-          const note = `[For you alone, never said aloud: a frame from the ${source} at ${Math.floor(atMs / 60000)}m${((atMs % 60000) / 1000).toFixed(2)}s.${details.length > 0 ? ` Latest detail image id: ${details.at(-1)}.` : ""}]`;
-          const inputs = snapshot.observations.map((observation) => {
-            const prepared = materialize(attachmentsStore, observation.roots);
-            if (prepared.inputs.length !== observation.roots.length) {
-              throw new Error(`meeting: ${observation.id} materialized ${prepared.inputs.length} inputs for ${observation.roots.length} frame root(s)`);
-            }
-            if (prepared.inputs.length === 1) return prepared.inputs[0] as never;
-            return frameGroupInput(
-              prepared.inputs as Uint8Array[],
-              observation.timesMs.map((t) => t - observation.timeMs),
-            ) as never;
-          });
-          try {
-            yield* pool.appendClosedTurnToSpine(note, inputs);
-            pool.stage(snapshot.observations.flatMap((o) => [...o.roots, o.detail]));
-          } catch (error) {
-            if (!(error instanceof ClosedTurnRefused)) throw error;
-          }
+          const atMs = window.offsetMs;
+          const note = `[For you alone, never said aloud: a frame from the ${snapshot.source} at ${Math.floor(atMs / 60000)}m${((atMs % 60000) / 1000).toFixed(2)}s.${details.length > 0 ? ` Latest detail image id: ${details.at(-1)}.` : ""}]`;
+          if (visual) yield* visual.admitSnapshot(snapshot, note);
         }
       }
     }
@@ -732,10 +680,7 @@ function* meeting(
         outcome = { kept: false, why: error instanceof Error ? error.message : String(error) };
       }
     }
-    for (const span of evictionSpans(pool.spine.ledger, 6)) {
-      try { yield* pool.evictMedia(span.p0, span.p1); }
-      catch (error) { if (!(error instanceof EvictionRefused)) throw error; }
-    }
+    yield* pool.evictOldMedia(6);
     owed = owesEnding(owed, { kept: outcome.kept === "fast-forward", cut: bargedAt !== null && kept > 0 });
     replies.delete(agent.id);
     askedIn.delete(agent.id);
@@ -767,6 +712,7 @@ function* meeting(
   const orchestrate: Orchestrator = function* (pool) {
     inPool = pool;
     trace({ type: "meeting:poolOpened", ms: Date.now() - openedAt });
+    visual = yield* liveVisualAttention({ pool, perception, store: attachmentsStore });
     // The agent picks up by greeting the person: a turn of the app's own, before anything is heard.
     yield* turn(pool, null, render("meeting.greeting"), 0);
     for (let n = 1; ; n++) {

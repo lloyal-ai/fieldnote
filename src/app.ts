@@ -90,7 +90,7 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   // hears is said back as it is heard. A stream the reader is heard on is a meeting. In development every stream
   // is kept, each of its tracks stored as a recording.
   const calls = meetings({ run, session });
-  const live = yield* useLiveCommands({ wire, ...words, join: calls.join, ...(runner.dev ? { retain: "always" as const } : {}) });
+  const live = yield* useLiveCommands({ wire, ...words, join: calls.join, perception: { maxObservations: 128, maxTranscripts: 64, slots: 6, lookbackMs: 2_000 }, ...(runner.dev ? { retain: "always" as const } : {}) });
   const library = yield* openLibrary(() => runner.config().sources.outputDir, { events, registry, wire, run, abilities });
   const brief = briefs({ session, library, run, wire, config: runner.config, research });   // hand it another planner or writer here
   yield* wire.send({ type: "weights:done" });   // ready: the model is resident and the abilities are enabled
