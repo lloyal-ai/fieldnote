@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { attachmentId, resolvePrefix } from "@lloyal-labs/media";
 import type { Attachment } from "@lloyal-labs/media";
-import { announcement, byFirstSeen, callKey, captionLines, galleryOf, orbLevel, planVideo, sharedDigests, type CallHeard, type CaptionLine } from "../../src/ui/parts/meeting-client.js";
+import { announcement, byFirstSeen, callKey, captionLines, galleryOf, liveCameraTrack, orbLevel, planVideo, sharedDigests, type CallHeard, type CaptionLine } from "../../src/ui/parts/meeting-client.js";
 
 const said = (id: string, participant: string, text: string, final = true): CaptionLine => ({ id, participant, text, final });
 
@@ -158,6 +158,15 @@ test("video plan: screen replaces camera while sharing and camera returns cleanl
   assert.deepEqual(planVideo({ ...camera, screenOn: false, active: "screen" }), { active: "camera", start: "camera", stop: false });
   assert.deepEqual(planVideo({ ...camera, cameraOn: false, screenOn: true, active: "screen" }), { active: "screen", stop: false });
   assert.deepEqual(planVideo({ ...camera, cameraOn: false, screenOn: false, active: "screen" }), { active: null, stop: true });
+});
+
+test("camera video is selected only from a live track", () => {
+  const live = { readyState: "live" } as unknown as MediaStreamTrack;
+  const ended = { readyState: "ended" } as unknown as MediaStreamTrack;
+  const stream = (track: MediaStreamTrack): MediaStream => ({ getVideoTracks: () => [track] }) as unknown as MediaStream;
+  assert.equal(liveCameraTrack(stream(live)), live);
+  assert.equal(liveCameraTrack(stream(ended)), null);
+  assert.equal(liveCameraTrack(null), null);
 });
 
 test("video plan: an OS-ended share or an unavailable call ends video without starting another source", () => {

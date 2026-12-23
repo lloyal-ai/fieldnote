@@ -214,6 +214,12 @@ export function galleryOf(count: number): { columns: number; rows: number } {
 
 // ── The camera ────────────────────────────────────────────────────────────────
 
+/** The live video track of a local camera stream, if any; an ended track is not a usable source. */
+export function liveCameraTrack(stream: MediaStream | null): MediaStreamTrack | null {
+  const track = stream?.getVideoTracks()[0] ?? null;
+  return track?.readyState === "live" ? track : null;
+}
+
 /** The person's camera while `on` holds: its stream once it is open, and why not when it cannot be. Let go when
  *  `on` stops holding or the view goes. */
 export function useCamera(on: boolean): { stream: MediaStream | null; refused: string | null } {
@@ -233,15 +239,21 @@ export function useCamera(on: boolean): { stream: MediaStream | null; refused: s
       (opened) => {
         if (gone) { for (const track of opened.getTracks()) track.stop(); return; }
         held = opened;
+        const video = opened.getVideoTracks()[0];
+        video?.addEventListener("ended", onEnded);
         setStream(opened);
       },
       (error: unknown) => {
         if (!gone) setRefused(error instanceof Error && error.name === "NotAllowedError" ? "The camera is not allowed for this app." : "The camera could not be opened.");
       },
     );
+    function onEnded(): void { if (!gone) setStream(null); }
     return () => {
       gone = true;
-      for (const track of held?.getTracks() ?? []) track.stop();
+      for (const track of held?.getTracks() ?? []) {
+        track.removeEventListener?.("ended", onEnded);
+        track.stop();
+      }
       setStream(null);
     };
   }, [on]);

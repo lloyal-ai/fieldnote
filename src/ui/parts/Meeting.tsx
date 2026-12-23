@@ -27,7 +27,7 @@ import { font, inquiryColor } from "../theme.js";
 import { clock, useElapsed } from "./Call.js";
 import {
   BarButton, CallFrame, CameraIcon, ChatIcon, ChatMessage, LeaveButton, MicIcon, PeopleIcon, ShareIcon, SidePanel, Stage,
-  ThinkIcon, Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, panelStyle as P, planVideo, sharedDigests, useAnnouncement, useCallKeys, useCamera,
+  ThinkIcon, Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, liveCameraTrack, panelStyle as P, planVideo, sharedDigests, useAnnouncement, useCallKeys, useCamera,
   type CaptionLine, type Participant, type StageView,
 } from "./meeting-client.js";
 
@@ -77,7 +77,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   callAlive.current = call.phase === "starting" || call.phase === "listening";
   useEffect(() => () => { alive.current = false; }, []);
 
-  const cameraTrack = camera.stream?.getVideoTracks()[0] ?? null;
+  const cameraTrack = liveCameraTrack(camera.stream);
   const screenTrack = screenStream?.getVideoTracks()[0] ?? null;
 
   // The desktop shell frames the whole display with an ambient glow while sharing; the web target has none.

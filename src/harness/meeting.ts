@@ -34,7 +34,7 @@
 import { call, createChannel, createQueue, each, ensure, race, scoped, sleep, spawn, withResolvers } from "effection";
 import type { Channel, Operation } from "effection";
 import type { Branch, Session } from "@lloyal-labs/sdk";
-import { Attachments, Ctx, Events, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
+import { Attachments, ClosedTurnRefused, Ctx, Events, EvictionRefused, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
 import type { TraceBody } from "@lloyal-labs/lloyal-agents";
 import type { Agent, Orchestrator, PoolContext, Tool } from "@lloyal-labs/lloyal-agents";
 import type { LiveFact, LiveStream } from "@lloyal-labs/live";
@@ -561,24 +561,35 @@ function* meeting(
   /** One turn: the agent that answers, each clause kept and spoken in its turn, and the spine fast-forwarded to
    *  what the agent's branch holds when the turn is over or talked over. `words` is what the reader said in it, in
    *  their own words; none in a turn of the app's own. */
-  function* turn(pool: PoolContext, heard: Extract<LiveFact, { type: "heard" }> | null, said: string, n: number, words = ""): Operation<boolean> {
+  function* turn(
+    pool: PoolContext,
+    heard: Extract<LiveFact, { type: "heard" }> | null,
+    said: string,
+    n: number,
+    words = "",
+    span?: { startSample: number; endSample: number },
+  ): Operation<boolean> {
     const heardAt = Date.now();
     const track = heard ? stream.tracks.get(heard.track) : undefined;
-    const spokeUntil = heard && track ? track.startedAt + (heard.endSample / track.sampleRate) * 1000 : heardAt;
+    const startSample = span?.startSample ?? heard?.startSample;
+    const endSample = span?.endSample ?? heard?.endSample;
+    const spokeUntil = heard && track && endSample !== undefined
+      ? track.startedAt + (endSample / track.sampleRate) * 1000 : heardAt;
     const sequencesBefore = store.available;
     const barged = withResolvers<number>();
     // While the call still rings the agent is joining, whatever it is writing: the ring ends on its first words.
-    if (heard && track) {
-      const startMs = track.startedAt + (heard.startSample / track.sampleRate) * 1000;
-      const endMs = track.startedAt + (heard.endSample / track.sampleRate) * 1000;
-      const activeSources = new Set(activeVideoTracks.values());
-      const recent = perception.recentObservations().filter((o) => o.timeMs <= endMs && activeSources.has(o.source));
-      const source = recent.at(-1)?.source;
-      if (source) {
-        const snapshot = perception.snapshotForUtterance({ source, startMs, endMs, lookbackMs: 2_000, slots: 6 });
+    if (heard && track && startSample !== undefined && endSample !== undefined) {
+      const startMs = track.startedAt + (startSample / track.sampleRate) * 1000;
+      const endMs = track.startedAt + (endSample / track.sampleRate) * 1000;
+      const activeTracks = new Set(activeVideoTracks.keys());
+      const recent = perception.recentObservations().filter((o) => o.timeMs <= endMs && activeTracks.has(o.track));
+      const latest = recent.at(-1);
+      const source = latest?.source;
+      if (source && latest) {
+        const snapshot = perception.snapshotForUtterance({ source, track: latest.track, startMs, endMs, lookbackMs: 2_000, slots: 6 });
         if (snapshot.observations.length > 0) {
           const details = snapshot.moments.flatMap((m) => m.detailIds);
-          const atMs = (heard.startSample / track.sampleRate) * 1000;
+          const atMs = (startSample / track.sampleRate) * 1000;
           const note = `[For you alone, never said aloud: a frame from the ${source} at ${Math.floor(atMs / 60000)}m${((atMs % 60000) / 1000).toFixed(2)}s.${details.length > 0 ? ` Latest detail image id: ${details.at(-1)}.` : ""}]`;
           const inputs = snapshot.observations.map((observation) => {
             const prepared = materialize(attachmentsStore, observation.roots);
@@ -591,8 +602,12 @@ function* meeting(
               observation.timesMs.map((t) => t - observation.timeMs),
             ) as never;
           });
-          yield* pool.appendClosedTurnToSpine(note, inputs);
-          pool.stage(snapshot.observations.flatMap((o) => [...o.roots, o.detail]));
+          try {
+            yield* pool.appendClosedTurnToSpine(note, inputs);
+            pool.stage(snapshot.observations.flatMap((o) => [...o.roots, o.detail]));
+          } catch (error) {
+            if (!(error instanceof ClosedTurnRefused)) throw error;
+          }
         }
       }
     }
@@ -718,7 +733,8 @@ function* meeting(
       }
     }
     for (const span of evictionSpans(pool.spine.ledger, 6)) {
-      yield* pool.evictMedia(span.p0, span.p1);
+      try { yield* pool.evictMedia(span.p0, span.p1); }
+      catch (error) { if (!(error instanceof EvictionRefused)) throw error; }
     }
     owed = owesEnding(owed, { kept: outcome.kept === "fast-forward", cut: bargedAt !== null && kept > 0 });
     replies.delete(agent.id);
@@ -786,7 +802,11 @@ function* meeting(
         const running = [...delegated].filter(([, task]) => !task.cancelled && !task.handingIn).map(([number, task]) => ({
           n: number, task: wordsOf(task), seconds: Math.round((Date.now() - task.began) / 1000),
         }));
-        const dropped = yield* turn(pool, pieces[pieces.length - 1]!, running.length > 0 ? render("meeting.turn", { running, said }) : said, n, words);
+        const last = pieces[pieces.length - 1]!;
+        const span = pieces.every((piece) => piece.track === last.track)
+          ? { startSample: Math.min(...pieces.map((piece) => piece.startSample)), endSample: Math.max(...pieces.map((piece) => piece.endSample)) }
+          : undefined;
+        const dropped = yield* turn(pool, last, running.length > 0 ? render("meeting.turn", { running, said }) : said, n, words, span);
         carried = dropped ? said : "";
       } else {
         // Nobody is talking and something has come back: the agent says what came of it. Talked over before any of

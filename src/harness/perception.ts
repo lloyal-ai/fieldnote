@@ -18,6 +18,8 @@ export type HeardInput = Pick<LiveHeard, 'id' | 'text' | 'startSample' | 'endSam
 export interface FrameObservation {
   id: string;
   source: string;
+  /** Stream track generation that produced this observation (e.g. screen, screen-2). */
+  track: string;
   /** First frame time on the stream clock, ms. */
   timeMs: number;
   /** Last frame time on the stream clock, ms. */
@@ -75,7 +77,9 @@ export class HotWindow {
   private readonly observations: FrameObservation[] = [];
   private readonly transcripts: TranscriptObservation[] = [];
   private readonly lastBySource = new Map<string, FrameObservation>();
+  private readonly lastByTrack = new Map<string, FrameObservation>();
   private readonly observedThroughBySource = new Map<string, number>();
+  private readonly observedThroughByTrack = new Map<string, number>();
   private nextObservation = 1;
   private nextTranscript = 1;
   readonly maxObservations: number;
@@ -91,7 +95,7 @@ export class HotWindow {
   }
 
   /** Record one gated video frame group (already validated/admitted at live ingress). */
-  observeFrames(source: string, group: FrameGroupInput, startedAtMs = 0): FrameObservation {
+  observeFrames(source: string, group: FrameGroupInput, startedAtMs = 0, track = source): FrameObservation {
     if (group.roots.length === 0 || group.times.length !== group.roots.length) {
       throw new Error('HotWindow.observeFrames: one time per root (and at least one)');
     }
@@ -101,6 +105,7 @@ export class HotWindow {
     const observation: FrameObservation = {
       id: `obs-${this.nextObservation++}`,
       source,
+      track,
       timeMs: timesMs[0],
       endMs: timesMs[timesMs.length - 1],
       timesMs,
@@ -111,7 +116,9 @@ export class HotWindow {
     this.observations.push(observation);
     while (this.observations.length > this.maxObservations) this.observations.shift();
     this.lastBySource.set(source, observation);
+    this.lastByTrack.set(track, observation);
     this.observedThroughBySource.set(source, Math.max(this.observedThroughBySource.get(source) ?? -Infinity, observation.endMs));
+    this.observedThroughByTrack.set(track, Math.max(this.observedThroughByTrack.get(track) ?? -Infinity, observation.endMs));
     return copyObservation(observation);
   }
 
@@ -145,14 +152,14 @@ export class HotWindow {
     return this.transcripts.map((t) => ({ ...t }));
   }
 
-  /** Last known frame for a source; remains current on a still screen with no fresh frame. */
-  current(source: string): FrameObservation | undefined {
-    const last = this.lastBySource.get(source);
+  /** Last known frame for a source, or for one track generation when named. */
+  current(source: string, track?: string): FrameObservation | undefined {
+    const last = track === undefined ? this.lastBySource.get(source) : this.lastByTrack.get(track);
     return last ? copyObservation(last) : undefined;
   }
 
-  observedThrough(source: string): number {
-    return this.observedThroughBySource.get(source) ?? -Infinity;
+  observedThrough(source: string, track?: string): number {
+    return (track === undefined ? this.observedThroughBySource.get(source) : this.observedThroughByTrack.get(track)) ?? -Infinity;
   }
 
   /**
@@ -161,6 +168,7 @@ export class HotWindow {
    */
   snapshotForUtterance(opts: {
     source: string;
+    track?: string;
     startMs: number;
     endMs: number;
     lookbackMs?: number;
@@ -169,9 +177,11 @@ export class HotWindow {
     const lookbackMs = opts.lookbackMs ?? this.defaultLookbackMs;
     const slots = opts.slots ?? this.defaultSlots;
     const window = { startMs: opts.startMs - lookbackMs, endMs: opts.endMs };
-    const inWindow = this.observations.filter((o) => o.source === opts.source
+    const belongs = (o: FrameObservation): boolean => o.source === opts.source
+      && (opts.track === undefined || o.track === opts.track);
+    const inWindow = this.observations.filter((o) => belongs(o)
       && o.timeMs <= window.endMs && o.endMs >= window.startMs);
-    const current = this.observations.filter((o) => o.source === opts.source && o.timeMs <= window.endMs).at(-1);
+    const current = this.observations.filter((o) => belongs(o) && o.timeMs <= window.endMs).at(-1);
     const chosen = [...inWindow];
     if (current && !chosen.some((o) => o.id === current.id)) chosen.push(current);
     chosen.sort((a, b) => a.timeMs - b.timeMs);
@@ -210,7 +220,7 @@ export class LivePerception extends HotWindow {
       this.observeFrames(source, {
         roots: fact.roots, times: fact.times, detail: fact.detail,
         ...(fact.changedPixels !== undefined ? { changedPixels: fact.changedPixels } : {}),
-      }, track?.startedAt ?? 0);
+      }, track?.startedAt ?? 0, fact.track);
     },
     heard: (fact, tracks) => {
       if (!fact.text.trim()) return;
