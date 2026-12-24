@@ -38,7 +38,7 @@ import { Attachments, Ctx, Events, EvictionRefused, FastForwardRefused, NullTrac
 import type { TraceBody } from "@lloyal-labs/lloyal-agents";
 import type { Agent, Orchestrator, PoolContext, Tool } from "@lloyal-labs/lloyal-agents";
 import { liveVisualAttention } from "@lloyal-labs/live";
-import type { LiveFact, LiveJoinContext, LivePerception, LiveStream, VisualAttention } from "@lloyal-labs/live";
+import type { LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, VisualAttention } from "@lloyal-labs/live";
 import { ability, abilityToc, citedReport, participating, renderAgentPreamble, renderSpine, service, useWire } from "@lloyal-labs/rig";
 import { CreateTasks, ReadTasks, Tasks } from "@lloyal-labs/conversation-ability";
 import type { Ability, Handlers } from "@lloyal-labs/rig";
@@ -222,7 +222,7 @@ export function meetings({ run, session }: { run: Execution; session: Session })
 
 function* meeting(
   stream: LiveStream, session: Session, run: Execution, trace: (event: { type: `meeting:${string}` } & Record<string, unknown>) => void,
-  thinkingToggled: Channel<void, void>, perception: LivePerception, facts: Subscription<LiveFact, void>,
+  thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>,
 ): Operation<void> {
   const ctx = yield* Ctx.expect();
   const store = yield* Store.expect();
@@ -560,7 +560,28 @@ function* meeting(
             at: `${Math.floor(atMs / 60000)}m${((atMs % 60000) / 1000).toFixed(2)}s`,
             detail: details.at(-1) ?? "",
           });
-          if (visual) yield* visual.admitSnapshot(snapshot, note);
+          if (visual) {
+            const admission = yield* visual.admitSnapshot(snapshot, note);
+            trace({
+              type: "meeting:visual",
+              n,
+              outcome: admission.kind,
+              ...(admission.kind === "admitted"
+                ? { alreadyLive: admission.alreadyLive, moved: admission.moved, roots: admission.roots.length, detailIds: admission.detailIds }
+                : {}),
+              note,
+              observations: snapshot.observations.map((o) => ({
+                id: o.id,
+                source: o.source,
+                track: o.track,
+                timeMs: o.timeMs,
+                endMs: o.endMs,
+                timesMs: o.timesMs,
+                rootDigests: o.roots.map((r) => r.digest),
+                detailDigest: o.detail.digest,
+              })),
+            });
+          }
         }
       }
     }
