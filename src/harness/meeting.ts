@@ -554,7 +554,8 @@ function* meeting(
         const snapshot = perception.snapshotForUtterance({ startMs: window.startMs, endMs: window.endMs, lookbackMs: 2_000, slots: 6 });
         if (snapshot && snapshot.observations.length > 0) {
           const details = snapshot.moments.flatMap((m) => m.detailIds);
-          const atMs = window.offsetMs;
+          const latest = snapshot.observations.at(-1);
+          const atMs = latest ? Math.max(0, latest.endMs - openedAt) : window.offsetMs;
           const note = render("meeting.frame", {
             source: snapshot.source,
             at: `${Math.floor(atMs / 60000)}m${((atMs % 60000) / 1000).toFixed(2)}s`,
