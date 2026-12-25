@@ -568,7 +568,7 @@ function* meeting(
               n,
               outcome: admission.kind,
               ...(admission.kind === "admitted"
-                ? { alreadyLive: admission.alreadyLive, moved: admission.moved, roots: admission.roots.length, detailIds: admission.detailIds }
+                ? { alreadyLive: admission.alreadyLive, moved: admission.moved, roots: admission.roots.length, detailIds: admission.detailIds, media: admission.media }
                 : {}),
               note,
               observations: snapshot.observations.map((o) => ({

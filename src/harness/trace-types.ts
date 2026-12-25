@@ -16,6 +16,7 @@ declare module '@lloyal-labs/lloyal-agents' {
       moved?: number;
       roots?: number;
       detailIds?: readonly string[];
+      media?: readonly { key: string; spans: readonly { p0: number; p1: number }[] }[];
       note: string;
       observations: readonly {
         id: string;
