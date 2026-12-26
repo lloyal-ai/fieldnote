@@ -7,7 +7,7 @@
  */
 import { app, BrowserWindow, ipcMain, screen } from "electron";
 import { join } from "node:path";
-import { cannotRun, createEngine, createWindow, placeHarness, prepareMicrophone, registerContentScheme, serveContentScheme, serveEngine, CHANNELS } from "@lloyal-labs/desktop";
+import { cannotRun, createEngine, createWindow, pickDisplaySource, placeHarness, prepareMicrophone, registerContentScheme, serveContentScheme, serveEngine, CHANNELS } from "@lloyal-labs/desktop";
 import type { HarnessPlacement } from "@lloyal-labs/desktop";
 import type { Engine } from "@lloyal-labs/desktop";
 import { reduce, initialState, type AppState } from "../../src/ui/state.js";
@@ -23,6 +23,7 @@ let engine: Engine<Command, AppState> | null = null;
 let screenBorder: BrowserWindow[] = [];
 let screenHud: BrowserWindow | null = null;
 let watchingDisplays = false;
+let sharingDisplayId: string | null = null;
 
 function refreshScreenBorder(): void {
   hideScreenBorder();
@@ -36,21 +37,28 @@ function showScreenBorder(): void {
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>
     html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
     .border {
-      position: fixed; inset: 5px; border-radius: 16px; pointer-events: none;
-      border: 2px solid ${accent};
-      box-shadow: inset 0 0 0 1px rgba(255,255,255,.18), inset 0 0 28px rgba(221,107,74,.42), 0 0 28px rgba(221,107,74,.32);
+      position: fixed; inset: 0; box-sizing: border-box; border-radius: 0; pointer-events: none;
+      border: 3px solid ${accent};
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.18), inset 0 0 28px rgba(221,107,74,.42);
       animation: breathe 3.2s ease-in-out infinite;
     }
     @keyframes breathe {
-      0%, 100% { opacity: .72; box-shadow: inset 0 0 0 1px rgba(255,255,255,.14), inset 0 0 22px rgba(221,107,74,.32), 0 0 22px rgba(221,107,74,.24); }
-      50% { opacity: 1; box-shadow: inset 0 0 0 1px rgba(255,255,255,.22), inset 0 0 36px rgba(221,107,74,.58), 0 0 36px rgba(221,107,74,.44); }
+      0%, 100% { opacity: .72; box-shadow: inset 0 0 0 1px rgba(255,255,255,.14), inset 0 0 22px rgba(221,107,74,.32); }
+      50% { opacity: 1; box-shadow: inset 0 0 0 1px rgba(255,255,255,.22), inset 0 0 36px rgba(221,107,74,.58); }
     }
     @media (prefers-reduced-motion: reduce) { .border { animation: none; opacity: .9; } }
   </style></head><body><div class="border"></div></body></html>`;
-  for (const display of screen.getAllDisplays()) {
+  const displays = screen.getAllDisplays();
+  const sharingDisplay = sharingDisplayId === null
+    ? undefined
+    : displays.find((display) => String(display.id) === sharingDisplayId);
+  const borderDisplays = sharingDisplay ? [sharingDisplay] : displays;
+  for (const display of borderDisplays) {
+    const bounds = display.bounds;
     const overlay = new BrowserWindow({
-      x: display.bounds.x, y: display.bounds.y,
-      width: display.bounds.width, height: display.bounds.height,
+      x: bounds.x, y: bounds.y,
+      width: bounds.width, height: bounds.height,
+      enableLargerThanScreen: true,
       transparent: true, frame: false, resizable: false, movable: false, hasShadow: false,
       focusable: false, skipTaskbar: true, alwaysOnTop: true, show: false,
       webPreferences: { sandbox: true },
@@ -60,13 +68,18 @@ function showScreenBorder(): void {
     overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     overlay.setContentProtection(true);
     overlay.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).then(
-      () => { if (!overlay.isDestroyed()) overlay.showInactive(); },
+      () => {
+        if (overlay.isDestroyed()) return;
+        overlay.setBounds(bounds);
+        overlay.showInactive();
+        overlay.setBounds(bounds);
+      },
       () => undefined,
     );
     screenBorder.push(overlay);
   }
 
-  const primary = screen.getPrimaryDisplay();
+  const primary = sharingDisplay ?? screen.getPrimaryDisplay();
   const width = 272, height = 48;
   const hud = new BrowserWindow({
     x: primary.bounds.x + Math.round((primary.bounds.width - width) / 2),
@@ -158,7 +171,14 @@ app.whenReady().then(() => {
       preload: join(__dirname, "../preload/preload.mjs"),
       page: join(__dirname, "../renderer/index.html"),
       title: APP.name,
-      media: true,
+      media: {
+        pickSource: async (sources, contents) => {
+          const screens = sources.filter((source) => source.id.startsWith("screen:"));
+          const chosen = await pickDisplaySource(screens, contents);
+          if (chosen) sharingDisplayId = chosen.display_id || null;
+          return chosen;
+        },
+      },
       window: { backgroundColor: color.ground },
     });
     win.on("closed", () => { win = null; hideScreenBorder(); });
