@@ -28,7 +28,8 @@ test("bounds pending OCR work and resolves discarded waiters", async () => {
 });
 
 test("clears pending waiters and settled entries when a call ends", async () => {
-  const cache = new OcrCache();
+  let cleared = 0;
+  const cache = new OcrCache(() => { cleared += 1; });
   const done = cache.reserve("done")!;
   cache.complete(done, reading("done"));
   const pending = cache.reserve("pending")!;
@@ -38,6 +39,7 @@ test("clears pending waiters and settled entries when a call ends", async () => 
   assert.equal(pending.entry.error, "call ended");
   assert.equal(cache.get("done"), undefined);
   assert.equal(cache.get("pending"), undefined);
+  assert.equal(cleared, 1, "the pending-payload owner is told to clear with the cache");
 });
 
 test("evicts oldest settled entries beyond the cache bound", async () => {

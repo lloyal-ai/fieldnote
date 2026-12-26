@@ -206,6 +206,34 @@ export function planVideo({ cameraOn, cameraReady, screenOn, active, videoAvaila
   return { active: wanted, start: wanted, stop: false };
 }
 
+/** The refs a call keeps to latch a failed video source without retrying it forever. */
+export interface VideoFailureState {
+  previousSource: string | null;
+  failedSource: string | null;
+  errorAtSource: string | null | undefined;
+  previousVideo: string | null;
+}
+
+/** Advance the failed-source latch for one video effect run. A source change clears the old latch and never
+ *  attributes the old source's shutdown error to the new one; a new error or a video that drops to null while the
+ *  same source is selected latches that source. */
+export function latchVideoFailure(
+  state: VideoFailureState,
+  next: { sourceKey: string | null; error: string | null | undefined; video: string | null },
+): VideoFailureState {
+  const sourceChanged = next.sourceKey !== state.previousSource;
+  let failedSource = state.failedSource;
+  let errorAtSource = state.errorAtSource;
+  if (sourceChanged) {
+    failedSource = null;
+    errorAtSource = next.error;
+  } else if (next.sourceKey && ((next.error && next.error !== errorAtSource) || (state.previousVideo !== null && next.video === null && next.error))) {
+    failedSource = next.sourceKey;
+    errorAtSource = next.error;
+  }
+  return { previousSource: next.sourceKey, failedSource, errorAtSource, previousVideo: next.video };
+}
+
 /** How a gallery of `count` tiles is laid out: as square as it can be, wider than tall. */
 export function galleryOf(count: number): { columns: number; rows: number } {
   const columns = Math.max(1, Math.ceil(Math.sqrt(count)));

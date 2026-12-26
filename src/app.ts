@@ -94,15 +94,35 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   // OCR starts when a screen detail frame arrives and settles into a cache; a turn awaits only its entry, so
   // the image read overlaps capture and speech instead of sitting in front of the reply.
   const ocr = (yield* Services.get())?.ocr;
-  const ocrCache = new OcrCache();
-  const ocrQueue = createQueue<{ observation: FrameObservation; job: OcrJob }, never>();
+  // Pending payloads live beside the bounded job cache: at most two observations wait, discarded jobs are pruned
+  // before another is admitted, and the cache's teardown hook clears the store with the call. The wake queue
+  // carries at most one token, so a slow OCR read cannot accumulate queued observations or wake-ups.
+  const pendingOcr = new Map<string, { observation: FrameObservation; job: OcrJob }>();
+  const ocrWake = createQueue<void, never>();
+  let ocrWakeQueued = false;
+  const wakeOcr = (): void => {
+    if (ocrWakeQueued) return;
+    ocrWakeQueued = true;
+    ocrWake.add();
+  };
+  const ocrCache = new OcrCache(() => pendingOcr.clear());
   if (ocr) {
     yield* spawn(function* () {
       for (;;) {
-        const next = yield* ocrQueue.next();
-        if (next.done) return;
-        const { observation, job } = next.value;
-        if (job.discarded) { job.resolve(null); continue; }
+        let taken: { observation: FrameObservation; job: OcrJob } | undefined;
+        for (const [digest, queued] of pendingOcr) {
+          if (queued.job.discarded) { pendingOcr.delete(digest); continue; }
+          pendingOcr.delete(digest);
+          taken = queued;
+          break;
+        }
+        if (!taken) {
+          const next = yield* ocrWake.next();
+          if (next.done) return;
+          ocrWakeQueued = false;
+          continue;
+        }
+        const { observation, job } = taken;
         try {
           const reading = yield* ocr.read(observation.detail);
           ocrCache.complete(job, reading);
@@ -120,7 +140,12 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
       onObservation: (observation) => {
         if (!ocr || observation.source !== "screen") return;
         const job = ocrCache.reserve(observation.detail.digest);
-        if (job) ocrQueue.add({ observation, job });
+        if (!job) return;
+        for (const [digest, queued] of pendingOcr) {
+          if (queued.job.discarded) pendingOcr.delete(digest);
+        }
+        pendingOcr.set(job.digest, { observation, job });
+        wakeOcr();
       },
     },
     ...(runner.dev ? { retain: "always" as const } : {}),

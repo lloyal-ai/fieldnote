@@ -27,7 +27,7 @@ import { font, inquiryColor } from "../theme.js";
 import { clock, useElapsed } from "./Call.js";
 import {
   BarButton, CallFrame, CameraIcon, ChatIcon, ChatMessage, LeaveButton, MicIcon, PeopleIcon, ShareIcon, SidePanel, Stage,
-  ThinkIcon, Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, liveCameraTrack, panelStyle as P, planVideo, sharedDigests, useAnnouncement, useCallKeys, useCamera,
+  ThinkIcon, Toolbar, TopStrip, ViewSwitch, VoiceOrb, byFirstSeen, captionLines, latchVideoFailure, liveCameraTrack, panelStyle as P, planVideo, sharedDigests, useAnnouncement, useCallKeys, useCamera,
   type CaptionLine, type Participant, type StageView,
 } from "./meeting-client.js";
 
@@ -85,7 +85,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   const failedSource = useRef<string | null>(null);
   const previousSource = useRef<string | null>(null);
   const previousVideo = useRef<string | null>(null);
-  const errorAtSource = useRef<string | undefined>(undefined);
+  const errorAtSource = useRef<string | null | undefined>(undefined);
 
   // The desktop shell frames the whole display with an ambient glow while sharing; the web target has none.
   useEffect(() => {
@@ -97,18 +97,19 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   // Keep one video source on the call: screen while sharing, otherwise camera when it is on and ready.
   useEffect(() => {
     const sourceKey = screenTrack ? `screen:${screenTrack.id}` : cameraTrack ? `camera:${cameraTrack.id}` : null;
-    if (sourceKey !== previousSource.current) {
-      previousSource.current = sourceKey;
-      failedSource.current = null;
-      errorAtSource.current = call.error;
-    }
     // A capture/upload failure clears call.video while the local track stays live. Latch that source so this
-    // effect does not clone and retry it forever; stopping or replacing the source clears the latch.
-    if (sourceKey && ((call.error && call.error !== errorAtSource.current) || (previousVideo.current !== null && call.video === null && call.error))) {
-      failedSource.current = sourceKey;
-      errorAtSource.current = call.error;
-    }
-    previousVideo.current = call.video;
+    // effect does not clone and retry it forever; stopping or replacing the source clears the latch. A source
+    // change must not attribute the old source's shutdown error to the newly selected one.
+    const latch = latchVideoFailure({
+      previousSource: previousSource.current,
+      failedSource: failedSource.current,
+      errorAtSource: errorAtSource.current,
+      previousVideo: previousVideo.current,
+    }, { sourceKey, error: call.error, video: call.video });
+    previousSource.current = latch.previousSource;
+    failedSource.current = latch.failedSource;
+    errorAtSource.current = latch.errorAtSource;
+    previousVideo.current = latch.previousVideo;
     if (sourceKey && failedSource.current === sourceKey) return;
     const plan = planVideo({
       cameraOn,

@@ -25,6 +25,8 @@ export class OcrCache {
   private readonly entries = new Map<string, OcrCacheEntry>();
   private readonly jobs = new Map<string, OcrJob>();
 
+  constructor(private readonly onClear: () => void = () => {}) {}
+
   has(digest: string): boolean {
     return this.entries.has(digest);
   }
@@ -86,6 +88,7 @@ export class OcrCache {
   clear(): void {
     for (const job of [...this.jobs.values()]) this.discard(job, "call ended");
     this.entries.clear();
+    this.onClear();
   }
 
   private discard(job: OcrJob, reason: string): void {

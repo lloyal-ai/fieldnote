@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { attachmentId, resolvePrefix } from "@lloyal-labs/media";
 import type { Attachment } from "@lloyal-labs/media";
-import { announcement, byFirstSeen, callKey, captionLines, galleryOf, liveCameraTrack, orbLevel, planVideo, sharedDigests, type CallHeard, type CaptionLine } from "../../src/ui/parts/meeting-client.js";
+import { announcement, byFirstSeen, callKey, captionLines, galleryOf, latchVideoFailure, liveCameraTrack, orbLevel, planVideo, sharedDigests, type CallHeard, type CaptionLine } from "../../src/ui/parts/meeting-client.js";
 
 const said = (id: string, participant: string, text: string, final = true): CaptionLine => ({ id, participant, text, final });
 
@@ -158,6 +158,18 @@ test("video plan: screen replaces camera while sharing and camera returns cleanl
   assert.deepEqual(planVideo({ ...camera, screenOn: false, active: "screen" }), { active: "camera", start: "camera", stop: false });
   assert.deepEqual(planVideo({ ...camera, cameraOn: false, screenOn: true, active: "screen" }), { active: "screen", stop: false });
   assert.deepEqual(planVideo({ ...camera, cameraOn: false, screenOn: false, active: "screen" }), { active: null, stop: true });
+});
+
+test("a source change does not latch the old source's error onto the newly selected source", () => {
+  const screen = latchVideoFailure({ previousSource: null, failedSource: null, errorAtSource: undefined, previousVideo: null }, { sourceKey: "screen:1", error: undefined, video: "screen" });
+  assert.equal(screen.failedSource, null);
+  // The share fails and is stopped before the effect sees the failure: the source is now camera and video is null.
+  const switched = latchVideoFailure(screen, { sourceKey: "camera:2", error: "screen failed", video: null });
+  assert.equal(switched.failedSource, null, "camera is not marked failed by the old screen error");
+  const camera = latchVideoFailure(switched, { sourceKey: "camera:2", error: "screen failed", video: null });
+  assert.equal(camera.failedSource, null, "the unchanged camera source is not latched by the same old error");
+  const failed = latchVideoFailure({ ...camera, errorAtSource: undefined, previousVideo: "camera" }, { sourceKey: "camera:2", error: "camera failed", video: null });
+  assert.equal(failed.failedSource, "camera:2", "a new failure on the selected source latches it");
 });
 
 test("camera video is selected only from a live track", () => {

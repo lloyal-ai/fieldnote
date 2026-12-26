@@ -568,6 +568,10 @@ function* meeting(
       ? track.startedAt + (endSample / track.sampleRate) * 1000 : heardAt;
     const sequencesBefore = store.available;
     const barged = withResolvers<number>();
+    let heardBeforeReply = false;
+    // Partial speech during OCR/admission is a correction already underway: register barge-in before prefill so
+    // its final transcript cannot arrive after the prefill check and leave the reply uninterrupted.
+    bargeIn = (at) => { heardBeforeReply = true; barged.resolve(at); };
     // While the call still rings the agent is joining, whatever it is writing: the ring ends on its first words.
     const heardBeforePrefill = heardSince.length;
     if (heard && track && startSample !== undefined && endSample !== undefined) {
@@ -627,10 +631,13 @@ function* meeting(
       }
     }
     // Speech that arrived while the visual context was being admitted belongs to the next turn, not this one:
-    // drop this turn before spawning so its reply cannot speak over the correction already waiting.
-    if (heardSince.length > heardBeforePrefill) return true;
-    // Register barge-in before either yield below: a correction received while the pool is seating the turn must
-    // still stop the reply before it starts.
+    // drop this turn before spawning so its reply cannot speak over the correction already waiting. Partial
+    // speech counts even before its final transcript arrives.
+    if (heardSince.length > heardBeforePrefill || heardBeforeReply) {
+      bargeIn = null;
+      return true;
+    }
+    // A correction received while the pool is seating the turn must still stop the reply before it starts.
     bargeIn = barged.resolve;
     if (pickedUp) yield* tell({ type: "meeting:participant", participant: "agent", doing: "thinking" });
     const reasons = thinks;
