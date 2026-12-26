@@ -31,7 +31,7 @@
  * what it was, so a task it hands on can name it, and every sub-agent started after is told it as the source that
  * reads it lists it: every source that reads such things is in the call from its start for that.
  */
-import { call, createChannel, createQueue, each, ensure, race, scoped, sleep, spawn, withResolvers } from "effection";
+import { call, createChannel, createQueue, each, ensure, race, scoped, sleep, spawn, until, withResolvers } from "effection";
 import type { Channel, Operation, Subscription } from "effection";
 import type { Branch, Session } from "@lloyal-labs/sdk";
 import { Attachments, Ctx, Events, EvictionRefused, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
@@ -41,15 +41,35 @@ import { liveVisualAttention } from "@lloyal-labs/live";
 import type { LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, VisualAttention } from "@lloyal-labs/live";
 import { ability, abilityToc, citedReport, participating, renderAgentPreamble, renderSpine, service, useWire } from "@lloyal-labs/rig";
 import { CreateTasks, ReadTasks, Tasks } from "@lloyal-labs/conversation-ability";
-import type { Ability, Handlers } from "@lloyal-labs/rig";
+import type { Ability, Handlers, OcrReading } from "@lloyal-labs/rig";
 import type { Attachment } from "@lloyal-labs/media";
 import type { Execution } from "@lloyal-labs/rig";
 import type { Command, MeetingTaskState, MeetingTurnEnd, WorkflowEvent } from "../protocol.js";
 import { meetingPolicy } from "./meeting-policy.js";
 import { render } from "./prompts.js";
+import type { OcrCache } from "./ocr-cache.js";
 import "./trace-types.js";
 
 const MEETING = "meeting";
+/** The most OCR text one frame note carries; the detail image remains available to `look` for the rest. */
+const OCR_NOTE_MAX_CHARS = 600;
+const OCR_CHROME = /\bFile Edit View History Bookmarks Profiles Tab Window Help\b/;
+
+/** The lines worth noting from one reading, changed against the last reading of that source, capped. */
+function ocrNoteText(reading: OcrReading, previous: readonly string[] | undefined): { text: string; lines: string[] } {
+  const lines = [...new Set(reading.lines.map((line) => line.text.trim()).filter((line) => line.length > 0 && !OCR_CHROME.test(line)))];
+  const fresh = previous === undefined ? lines : lines.filter((line) => !previous.includes(line));
+  let text = "";
+  for (const line of fresh) {
+    const next = text ? `${text}\n${line}` : line;
+    if (next.length > OCR_NOTE_MAX_CHARS) {
+      if (!text) text = line.slice(0, OCR_NOTE_MAX_CHARS - 1).trimEnd() + "…";
+      break;
+    }
+    text = next;
+  }
+  return { text, lines };
+}
 const words = (text: string): number => text.trim().split(/\s+/).filter(Boolean).length;
 /** How many words a clause must have run before a comma ends it. A reply's first words are cut early, so its first
  *  sound comes early. After that a clause is cut only once it is long: this voice starts sounding a clause of a
@@ -190,7 +210,7 @@ export function taskSeats(): {
 /** What the app does on a live stream: a stream that carries the reader's voice is a meeting, from the moment
  *  it does and for as long as it is open. And what the person asks of the call on now, which only that call hears:
  *  between calls nothing listens. */
-export function meetings({ run, session }: { run: Execution; session: Session }): {
+export function meetings({ run, session, ocr }: { run: Execution; session: Session; ocr?: OcrCache }): {
   join(stream: LiveStream, context: LiveJoinContext): Operation<void>;
   handlers: Handlers<Command>;
 } {
@@ -208,7 +228,7 @@ export function meetings({ run, session }: { run: Execution; session: Session })
       const parent = (yield* TraceParent.get()) ?? null;
       const log = (event: { type: `meeting:${string}` } & Record<string, unknown>): void =>
         writeTrace(writer, parent, { ...event, stream: stream.address } as TraceBody);
-      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts));
+      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts, ocr));
       // The stream going ends the meeting; the meeting going, to other work or a failure, ends the stream.
       yield* ensure(function* () {
         log({ type: "meeting:left", running: run.current });
@@ -222,11 +242,12 @@ export function meetings({ run, session }: { run: Execution; session: Session })
 
 function* meeting(
   stream: LiveStream, session: Session, run: Execution, trace: (event: { type: `meeting:${string}` } & Record<string, unknown>) => void,
-  thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>,
+  thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>, ocrCache?: OcrCache,
 ): Operation<void> {
   const ctx = yield* Ctx.expect();
   const store = yield* Store.expect();
   const attachmentsStore = yield* Attachments.expect();
+  const ocrLines = new Map<string, readonly string[]>();
   let visual: VisualAttention | null = null;
   // What the view is told of the meeting, beside what every agent of its pool says of itself on the same wire:
   // that it is on, each task and where it stands, what the agent that talks is doing, and what was said.
@@ -556,13 +577,28 @@ function* meeting(
           const details = snapshot.moments.flatMap((m) => m.detailIds);
           const latest = snapshot.observations.at(-1);
           const atMs = latest ? Math.max(0, latest.endMs - openedAt) : window.offsetMs;
-          const note = render("meeting.frame", {
-            source: snapshot.source,
-            at: `${Math.floor(atMs / 60000)}m${((atMs % 60000) / 1000).toFixed(2)}s`,
-            detail: details.at(-1) ?? "",
-          });
+          let text = "";
+          const entry = latest ? ocrCache?.get(latest.detail.digest) : undefined;
+          if (latest && entry) {
+            const wasSettled = entry.settledAt !== undefined;
+            const started = Date.now();
+            const reading = yield* until(entry.promise);
+            const waited = Date.now() - started;
+            if (entry.error) {
+              trace({ type: "meeting:ocr", digest: latest.detail.digest, cached: wasSettled, ms: waited, totalMs: (entry.settledAt ?? Date.now()) - entry.startedAt, error: entry.error });
+            } else if (reading) {
+              const noted = ocrNoteText(reading, ocrLines.get(snapshot.source));
+              text = noted.text;
+              ocrLines.set(snapshot.source, noted.lines);
+              trace({ type: "meeting:ocr", digest: latest.detail.digest, cached: wasSettled, ms: waited, totalMs: (entry.settledAt ?? Date.now()) - entry.startedAt, chars: text.length });
+            }
+          }
+          const at = `${Math.floor(atMs / 60000)}m${((atMs % 60000) / 1000).toFixed(2)}s`;
+          const detail = details.at(-1) ?? "";
+          const note = render("meeting.frame", { source: snapshot.source, at, detail, reused: false, text });
+          const alreadyLiveNote = render("meeting.frame", { source: snapshot.source, at, detail, reused: true, text: "" });
           if (visual) {
-            const admission = yield* visual.admitSnapshot(snapshot, note);
+            const admission = yield* visual.admitSnapshot(snapshot, note, { alreadyLiveNote });
             trace({
               type: "meeting:visual",
               n,
@@ -570,7 +606,7 @@ function* meeting(
               ...(admission.kind === "admitted"
                 ? { alreadyLive: admission.alreadyLive, moved: admission.moved, roots: admission.roots.length, detailIds: admission.detailIds, media: admission.media }
                 : {}),
-              note,
+              note: admission.kind === "admitted" && admission.alreadyLive ? alreadyLiveNote : note,
               observations: snapshot.observations.map((o) => ({
                 id: o.id,
                 source: o.source,

@@ -5,15 +5,15 @@
  * To read on, follow `harness`: it puts together the brief (what a reader can do, and what happens when they
  * do), the research the brief is handed (what the model does), and the library (what is kept).
  */
-import { each } from "effection";
+import { createQueue, each, spawn } from "effection";
 import type { Operation, Signal } from "effection";
 import type { SessionContext } from "@lloyal-labs/sdk";
 import type { EventBus } from "@lloyal-labs/binding";
 import { initializeHarness, Services, useExecution, useVideoCommands, useVoiceCommands, serveCommands, serveDefaults } from "@lloyal-labs/rig";
-import type { TranscriptionPolicy } from "@lloyal-labs/rig";
+import type { OcrReading, TranscriptionPolicy } from "@lloyal-labs/rig";
 import { settings } from "@lloyal-labs/rig/node";
 import { useLiveCommands } from "@lloyal-labs/live";
-import type { LiveStream } from "@lloyal-labs/live";
+import type { FrameObservation, LiveStream } from "@lloyal-labs/live";
 import { createCorpusAbility } from "@lloyal-labs/corpus-ability";
 import { createWebAbility } from "@lloyal-labs/web-ability";
 import { createDocumentsAbility } from "@lloyal-labs/documents-ability";
@@ -30,6 +30,8 @@ import { openLexicon, replace } from "./user/lexicon.js";
 import { fileSettingsStore } from "./user/store.js";
 import { lexiconCommands } from "./voice/commands.js";
 import { formatTranscript } from "./voice/format.js";
+import { reserveOcr } from "./harness/ocr-cache.js";
+import type { OcrCache, OcrCacheEntry } from "./harness/ocr-cache.js";
 
 /** What is installed: the sources a brief can draw on, and the conversation a call is held by. Add one with
  *  `npx lloyal-ai install`, then list it here. */
@@ -89,8 +91,43 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   // A live stream the view opens: the speech service speaks what it is asked to, and what the view's microphone
   // hears is said back as it is heard. A stream the reader is heard on is a meeting. In development every stream
   // is kept, each of its tracks stored as a recording.
-  const calls = meetings({ run, session });
-  const live = yield* useLiveCommands({ wire, ...words, join: calls.join, perception: { maxObservations: 128, maxTranscripts: 64, slots: 6, lookbackMs: 2_000 }, ...(runner.dev ? { retain: "always" as const } : {}) });
+  // OCR starts when a screen detail frame arrives and settles into a cache; a turn awaits only its entry, so
+  // the image read overlaps capture and speech instead of sitting in front of the reply.
+  const ocr = (yield* Services.get())?.ocr;
+  const ocrCache: OcrCache = new Map();
+  const ocrQueue = createQueue<{ observation: FrameObservation; entry: OcrCacheEntry; resolve: (reading: OcrReading | null) => void }, never>();
+  if (ocr) {
+    yield* spawn(function* () {
+      for (;;) {
+        const next = yield* ocrQueue.next();
+        if (next.done) return;
+        const { observation, entry, resolve } = next.value;
+        try {
+          const reading = yield* ocr.read(observation.detail);
+          entry.settledAt = Date.now();
+          entry.reading = reading;
+          resolve(reading);
+        } catch (error) {
+          entry.settledAt = Date.now();
+          entry.error = error instanceof Error ? error.message : String(error);
+          resolve(null);
+        }
+      }
+    });
+  }
+  const calls = meetings({ run, session, ocr: ocrCache });
+  const live = yield* useLiveCommands({
+    wire, ...words, join: calls.join,
+    perception: {
+      maxObservations: 128, maxTranscripts: 64, slots: 6, lookbackMs: 2_000,
+      onObservation: (observation) => {
+        if (!ocr || observation.source !== "screen" || ocrCache.has(observation.detail.digest)) return;
+        const { entry, resolve } = reserveOcr(ocrCache, observation.detail.digest);
+        ocrQueue.add({ observation, entry, resolve });
+      },
+    },
+    ...(runner.dev ? { retain: "always" as const } : {}),
+  });
   const library = yield* openLibrary(() => runner.config().sources.outputDir, { events, registry, wire, run, abilities });
   const brief = briefs({ session, library, run, wire, config: runner.config, research });   // hand it another planner or writer here
   yield* wire.send({ type: "weights:done" });   // ready: the model is resident and the abilities are enabled

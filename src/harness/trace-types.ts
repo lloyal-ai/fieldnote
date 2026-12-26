@@ -9,6 +9,7 @@ declare module '@lloyal-labs/lloyal-agents' {
     'meeting:poolOpened': { stream: string; ms: number };
     'meeting:pickedUp': { stream: string; how: 'greeting' | 'nothingSaid'; ms: number };
     'meeting:turnStarted': { stream: string; n: number; agentId: number; from: 'reader' | 'greeting' | 'work'; said: string; heard: string[] };
+    'meeting:ocr': { stream: string; digest: string; cached: boolean; ms: number; totalMs?: number; chars?: number; error?: string };
     'meeting:visual': {
       n: number;
       outcome: 'admitted' | 'refused' | 'empty';
