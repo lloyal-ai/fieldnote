@@ -114,7 +114,7 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   }
   const calls = meetings({ run, session, ocr: ocrCache });
   const live = yield* useLiveCommands({
-    wire, ...words, join: calls.join,
+    wire, ...words, join: calls.join, ocrDetail: true,
     perception: {
       maxObservations: 128, maxTranscripts: 64, slots: 6, lookbackMs: 2_000,
       onObservation: (observation) => {
