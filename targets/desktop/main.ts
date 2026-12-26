@@ -182,6 +182,8 @@ app.whenReady().then(() => {
       window: { backgroundColor: color.ground },
     });
     win.on("closed", () => { win = null; hideScreenBorder(); });
+    win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) hideScreenBorder(); });
+    win.webContents.on("render-process-gone", () => hideScreenBorder());
   };
   open();
   serveEngine(engine, safeSend);

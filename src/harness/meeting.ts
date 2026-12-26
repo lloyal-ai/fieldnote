@@ -235,6 +235,7 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
         if (run.current === MEETING) yield* run.stop();
       });
       try { yield* over; } catch (error) { log({ type: "meeting:failed", error: error instanceof Error ? error.message : String(error) }); }
+      finally { ocr?.clear(); }
       stream.close("The call ended.");
     },
   };
@@ -578,8 +579,10 @@ function* meeting(
           const latest = snapshot.observations.at(-1);
           const atMs = latest ? Math.max(0, latest.endMs - openedAt) : window.offsetMs;
           let text = "";
+          let notedLines: readonly string[] | undefined;
           const entry = latest ? ocrCache?.get(latest.detail.digest) : undefined;
           if (latest && entry) {
+            ocrCache?.prioritize(latest.detail.digest);
             const wasSettled = entry.settledAt !== undefined;
             const started = Date.now();
             const reading = yield* until(entry.promise);
@@ -589,7 +592,7 @@ function* meeting(
             } else if (reading) {
               const noted = ocrNoteText(reading, ocrLines.get(snapshot.source));
               text = noted.text;
-              ocrLines.set(snapshot.source, noted.lines);
+              notedLines = noted.lines;
               trace({ type: "meeting:ocr", digest: latest.detail.digest, cached: wasSettled, ms: waited, totalMs: (entry.settledAt ?? Date.now()) - entry.startedAt, chars: text.length });
             }
           }
@@ -599,6 +602,7 @@ function* meeting(
           const alreadyLiveNote = render("meeting.frame", { source: snapshot.source, at, detail, reused: true, text: "" });
           if (visual) {
             const admission = yield* visual.admitSnapshot(snapshot, note, { alreadyLiveNote });
+            if (admission.kind === "admitted" && !admission.alreadyLive && notedLines) ocrLines.set(snapshot.source, notedLines);
             trace({
               type: "meeting:visual",
               n,
@@ -625,6 +629,9 @@ function* meeting(
     // Speech that arrived while the visual context was being admitted belongs to the next turn, not this one:
     // drop this turn before spawning so its reply cannot speak over the correction already waiting.
     if (heardSince.length > heardBeforePrefill) return true;
+    // Register barge-in before either yield below: a correction received while the pool is seating the turn must
+    // still stop the reply before it starts.
+    bargeIn = barged.resolve;
     if (pickedUp) yield* tell({ type: "meeting:participant", participant: "agent", doing: "thinking" });
     const reasons = thinks;
     const agent: Agent = yield* pool.spawn({ content: said, systemPrompt: introduced ? "" : identity, key: `turn-${n}`, speculative: true, enableThinking: reasons, ...(owed ? { ending: cut } : {}) });
@@ -634,9 +641,6 @@ function* meeting(
     reply.n = n; reply.agentId = agent.id;
     const from = heard ? "reader" : n === 0 ? "greeting" : "work";
     trace({ type: "meeting:turnStarted", n, agentId: agent.id, from, said, heard: heard ? [heard.id] : [] });
-    // The barge-in window opens with the reply, not with the perception prefill before it: the person
-    // finishing or restating their question while the frame is staged must not drop the answer before it starts.
-    bargeIn = barged.resolve;
 
     // The agent has stopped for good: what is left of its words is its last clause, whole on its fork.
     yield* spawn(function* () {

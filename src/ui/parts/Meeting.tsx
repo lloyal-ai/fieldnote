@@ -75,10 +75,17 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   const alive = useRef(true);
   const callAlive = useRef(false);
   callAlive.current = call.phase === "starting" || call.phase === "listening";
-  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   const cameraTrack = liveCameraTrack(camera.stream);
   const screenTrack = screenStream?.getVideoTracks()[0] ?? null;
+  const failedSource = useRef<string | null>(null);
+  const previousSource = useRef<string | null>(null);
+  const previousVideo = useRef<string | null>(null);
+  const errorAtSource = useRef<string | undefined>(undefined);
 
   // The desktop shell frames the whole display with an ambient glow while sharing; the web target has none.
   useEffect(() => {
@@ -89,6 +96,20 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
 
   // Keep one video source on the call: screen while sharing, otherwise camera when it is on and ready.
   useEffect(() => {
+    const sourceKey = screenTrack ? `screen:${screenTrack.id}` : cameraTrack ? `camera:${cameraTrack.id}` : null;
+    if (sourceKey !== previousSource.current) {
+      previousSource.current = sourceKey;
+      failedSource.current = null;
+      errorAtSource.current = call.error;
+    }
+    // A capture/upload failure clears call.video while the local track stays live. Latch that source so this
+    // effect does not clone and retry it forever; stopping or replacing the source clears the latch.
+    if (sourceKey && ((call.error && call.error !== errorAtSource.current) || (previousVideo.current !== null && call.video === null && call.error))) {
+      failedSource.current = sourceKey;
+      errorAtSource.current = call.error;
+    }
+    previousVideo.current = call.video;
+    if (sourceKey && failedSource.current === sourceKey) return;
     const plan = planVideo({
       cameraOn,
       cameraReady: cameraTrack !== null,
@@ -99,7 +120,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
     if (plan.stop) call.stopVideo();
     else if (plan.start === "screen" && screenTrack) call.startVideo({ source: "screen", track: screenTrack.clone() });
     else if (plan.start === "camera" && cameraTrack) call.startVideo({ source: "camera", track: cameraTrack.clone() });
-  }, [cameraOn, cameraTrack, screenTrack, call.video, call.videoAvailable, call.phase]);
+  }, [cameraOn, cameraTrack, screenTrack, call.video, call.videoAvailable, call.phase, call.error]);
 
   // A screen share owns its stream: stopping it or its OS "Stop Sharing" bar ends the tracks and returns to camera.
   useEffect(() => {
@@ -214,6 +235,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
       doing: agent.verb, muted: true, busy: true, onChoose: () => choose(agent.task), chosen: opened === agent.task,
     })),
   ];
+  const peopleCount = participants.filter((participant) => participant.key !== "screen").length;
   const lines = captionLines(call.captions);
   const notes = handedIn(meeting);
   // When each message was first seen, kept here for the whole call, so the chat shows them in the order they came
@@ -222,6 +244,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   // Messages that came while the chat is shut are counted on its button, as a meeting client counts unread ones.
   const unread = useUnread(lines.length + notes.length, panel?.of === "chat");
   const status = ringing ? "Ringing…" : call.phase === "starting" || !meeting ? "Connecting…" : `On a call · ${clock(elapsed)}`;
+  const alert = screenError ?? call.error;
   // What the toolbar shows: nobody is muted while the call rings, since nobody is heard yet.
   const muted = !ringing && call.muted;
   const cameraLocked = camera.refused !== null && cameraOn;
@@ -252,7 +275,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
   return (
     <CallFrame
       announce={announced}
-      top={<TopStrip left={<>{((ringing || !meeting) && <span className="fn-lamp" style={P.lamp} />)}{status}{screenError && <span role="alert" style={{ color: "var(--harness-accent)" }}>{screenError}</span>}</>} right={<ViewSwitch view={view} onView={setView} />} />}
+      top={<TopStrip left={<>{((ringing || !meeting) && <span className="fn-lamp" style={P.lamp} />)}{status}{alert && <span role="alert" style={{ color: "var(--harness-accent)" }}>{alert}</span>}</>} right={<ViewSwitch view={view} onView={setView} />} />}
       stage={
         <Stage participants={participants} view={view} featured={screenStream ? "screen" : withAgent ? "agent" : "user"} />
       }
@@ -271,7 +294,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
           </>}
           call={<>
             <BarButton
-              icon={<PeopleIcon />} label="Participants" badge={participants.length} shortcut="P" name={`Participants, ${participants.length}`}
+              icon={<PeopleIcon />} label="Participants" badge={peopleCount} shortcut="P" name={`Participants, ${peopleCount}`}
               on={panel?.of === "people"} onPress={() => toggle("people")}
             />
             <BarButton
@@ -290,7 +313,7 @@ export function Meeting({ call }: { call: Listening }): ReactElement {
               label={screenStream ? "Stop Sharing" : "Share Screen"}
               on={screenStream !== null}
               disabled={screenStream === null && (ringing || !call.videoAvailable || screenPending)}
-              title={screenError ?? (screenPending ? "Choosing a screen…" : !call.videoAvailable && screenStream === null ? "Screen sharing is not available on this call" : undefined)}
+              title={alert ?? (screenPending ? "Choosing a screen…" : !call.videoAvailable && screenStream === null ? "Screen sharing is not available on this call" : undefined)}
               onPress={shareScreen}
             />
           </>}

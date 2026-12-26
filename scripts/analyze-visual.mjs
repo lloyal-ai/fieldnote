@@ -8,8 +8,10 @@ const turns = events.filter((e) => e.type === 'meeting:turnStarted');
 const seen = new Map();
 const perTurn = new Map();
 for (const v of visuals) {
-  const identity = JSON.stringify(v.observations.map((o) => [o.source, o.track, o.timeMs, o.timesMs, o.rootDigests, o.detailDigest]));
-  seen.set(identity, (seen.get(identity) ?? 0) + 1);
+  if (v.outcome === 'admitted') {
+    const identity = JSON.stringify(v.observations.map((o) => [o.source, o.track, o.timeMs, o.timesMs, o.rootDigests, o.detailDigest]));
+    seen.set(identity, (seen.get(identity) ?? 0) + 1);
+  }
   perTurn.set(v.n, { ...(perTurn.get(v.n) ?? {}), ts: v.ts, outcome: v.outcome, alreadyLive: v.alreadyLive ?? false, moved: v.moved ?? 0, observations: v.observations.length });
 }
 let firstTokenLatency = [];

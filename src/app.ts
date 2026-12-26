@@ -10,7 +10,7 @@ import type { Operation, Signal } from "effection";
 import type { SessionContext } from "@lloyal-labs/sdk";
 import type { EventBus } from "@lloyal-labs/binding";
 import { initializeHarness, Services, useExecution, useVideoCommands, useVoiceCommands, serveCommands, serveDefaults } from "@lloyal-labs/rig";
-import type { OcrReading, TranscriptionPolicy } from "@lloyal-labs/rig";
+import type { TranscriptionPolicy } from "@lloyal-labs/rig";
 import { settings } from "@lloyal-labs/rig/node";
 import { useLiveCommands } from "@lloyal-labs/live";
 import type { FrameObservation, LiveStream } from "@lloyal-labs/live";
@@ -30,8 +30,8 @@ import { openLexicon, replace } from "./user/lexicon.js";
 import { fileSettingsStore } from "./user/store.js";
 import { lexiconCommands } from "./voice/commands.js";
 import { formatTranscript } from "./voice/format.js";
-import { reserveOcr } from "./harness/ocr-cache.js";
-import type { OcrCache, OcrCacheEntry } from "./harness/ocr-cache.js";
+import { OcrCache } from "./harness/ocr-cache.js";
+import type { OcrJob } from "./harness/ocr-cache.js";
 
 /** What is installed: the sources a brief can draw on, and the conversation a call is held by. Add one with
  *  `npx lloyal-ai install`, then list it here. */
@@ -94,23 +94,20 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   // OCR starts when a screen detail frame arrives and settles into a cache; a turn awaits only its entry, so
   // the image read overlaps capture and speech instead of sitting in front of the reply.
   const ocr = (yield* Services.get())?.ocr;
-  const ocrCache: OcrCache = new Map();
-  const ocrQueue = createQueue<{ observation: FrameObservation; entry: OcrCacheEntry; resolve: (reading: OcrReading | null) => void }, never>();
+  const ocrCache = new OcrCache();
+  const ocrQueue = createQueue<{ observation: FrameObservation; job: OcrJob }, never>();
   if (ocr) {
     yield* spawn(function* () {
       for (;;) {
         const next = yield* ocrQueue.next();
         if (next.done) return;
-        const { observation, entry, resolve } = next.value;
+        const { observation, job } = next.value;
+        if (job.discarded) { job.resolve(null); continue; }
         try {
           const reading = yield* ocr.read(observation.detail);
-          entry.settledAt = Date.now();
-          entry.reading = reading;
-          resolve(reading);
+          ocrCache.complete(job, reading);
         } catch (error) {
-          entry.settledAt = Date.now();
-          entry.error = error instanceof Error ? error.message : String(error);
-          resolve(null);
+          ocrCache.fail(job, error instanceof Error ? error.message : String(error));
         }
       }
     });
@@ -121,9 +118,9 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
     perception: {
       maxObservations: 128, maxTranscripts: 64, slots: 6, lookbackMs: 2_000,
       onObservation: (observation) => {
-        if (!ocr || observation.source !== "screen" || ocrCache.has(observation.detail.digest)) return;
-        const { entry, resolve } = reserveOcr(ocrCache, observation.detail.digest);
-        ocrQueue.add({ observation, entry, resolve });
+        if (!ocr || observation.source !== "screen") return;
+        const job = ocrCache.reserve(observation.detail.digest);
+        if (job) ocrQueue.add({ observation, job });
       },
     },
     ...(runner.dev ? { retain: "always" as const } : {}),
