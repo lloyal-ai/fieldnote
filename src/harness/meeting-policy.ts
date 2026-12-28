@@ -55,7 +55,8 @@ const ONLY_A_NOTE = /^\s*\[[^\]]*\]\s*$/;
 const SENT_BACK_AT_MOST = 2;
 
 /** The agent that talks is spawned by the meeting itself; a sub-agent by a call of that agent's. */
-const talks = (agent: Agent): boolean => agent.parent === null;
+export const SPECULATION = "speculation";
+const talks = (agent: Agent): boolean => agent.parent === null && agent.assignedAbility !== SPECULATION;
 /** How often this agent has been sent back with a sentence for a turn that made no call: the pool books each
  *  one on the agent's own history, as a nudge that names no tool. */
 const sentBack = (agent: Agent): number => agent.toolHistory.filter((entry) => entry.outcome === "nudge" && entry.name === "").length;
@@ -66,6 +67,7 @@ export class MeetingPolicy extends DefaultAgentPolicy {
   }
 
   override onProduced(...[agent, parsed, pressure, config]: Produced): ProduceAction {
+    if (agent.assignedAbility === SPECULATION) return super.onProduced(agent, parsed, pressure, config);
     const { control } = this.meeting;
     const call = parsed.toolCalls[0];
     const isControl = call !== undefined && control.names.includes(call.name);

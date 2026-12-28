@@ -45,7 +45,7 @@ import type { Ability, Handlers, OcrReading } from "@lloyal-labs/rig";
 import type { Attachment } from "@lloyal-labs/media";
 import type { Execution } from "@lloyal-labs/rig";
 import type { Command, MeetingTaskState, MeetingTurnEnd, WorkflowEvent } from "../protocol.js";
-import { meetingPolicy } from "./meeting-policy.js";
+import { meetingPolicy, SPECULATION } from "./meeting-policy.js";
 import { render } from "./prompts.js";
 import type { OcrCache } from "./ocr-cache.js";
 import "./trace-types.js";
@@ -54,6 +54,16 @@ const MEETING = "meeting";
 /** The most OCR text one frame note carries; the detail image remains available to `look` for the rest. */
 const OCR_NOTE_MAX_CHARS = 600;
 const OCR_CHROME = /\bFile Edit View History Bookmarks Profiles Tab Window Help\b/;
+/** Structured decision contract for a change observation. */
+const SPECULATION_DECISION_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    kind: { type: "string", enum: ["silent", "respond"] },
+    message: { type: "string" },
+  },
+  required: ["kind", "message"],
+};
 
 /** The lines worth noting from one reading, changed against the last reading of that source, capped. */
 function ocrNoteText(reading: OcrReading, previous: readonly string[] | undefined): { text: string; lines: string[] } {
@@ -510,6 +520,7 @@ function* meeting(
   const somethingHeard = createQueue<void, void>();
   let pendingChange: PerceptionAdmission | null = null;
   let changeQueued = false;
+  let speculationSeq = 0;
   const changeWake = createQueue<void, void>();
   const speechSignal = createSignal<void, void>();
   const readerEndSignal = createSignal<void, void>();
@@ -845,13 +856,13 @@ function* meeting(
   }
 
   /** A change admission pre-warms the spine without spawning a turn or speaking. */
-  function* prewarm(pool: PoolContext, request: PerceptionAdmission): Operation<void> {
+  function* prewarm(pool: PoolContext, request: PerceptionAdmission): Operation<boolean> {
     const attention = visual;
-    if (!attention || readerEnded || speakingNow || heardSince.length > 0) return;
+    if (!attention || readerEnded || speakingNow || heardSince.length > 0) return false;
     const snapshot = request.snapshot;
     const began = Date.now();
-    yield* race([
-      call(function* () {
+    const admitted = yield* race([
+      scoped(function* () {
         const noteStarted = Date.now();
         const { note, alreadyLiveNote, notedLines } = yield* frameNote(request);
         const noteMs = Date.now() - noteStarted;
@@ -878,28 +889,92 @@ function* meeting(
         });
         return true;
       }),
-      call(function* () {
-        return yield* scoped(function* () {
-          const speech = yield* speechSignal;
-          yield* speech.next();
-          return false;
-        });
+      scoped(function* () {
+        const speech = yield* speechSignal;
+        yield* speech.next();
+        return false;
       }),
-      call(function* () {
-        return yield* scoped(function* () {
-          const readerEnd = yield* readerEndSignal;
-          yield* readerEnd.next();
-          return false;
-        });
+      scoped(function* () {
+        const readerEnd = yield* readerEndSignal;
+        yield* readerEnd.next();
+        return false;
       }),
-      call(function* () {
-        return yield* scoped(function* () {
-          const change = yield* changeSignal;
-          yield* change.next();
-          return false;
-        });
+      scoped(function* () {
+        const change = yield* changeSignal;
+        yield* change.next();
+        return false;
       }),
-      ...([...delegated].map(([, task]) => call(function* () {
+      ...([...delegated].map(([, task]) => scoped(function* () {
+        yield* pool.waitFor(task.agent);
+        return false;
+      }))),
+    ]);
+    return admitted === true;
+  }
+
+  /** Fork a speculative continuation after a change observation is admitted; keep only a real response. */
+  function* speculate(pool: PoolContext, request: PerceptionAdmission): Operation<void> {
+    if (!visual || readerEnded || speakingNow || heardSince.length > 0) return;
+    const prompt = render("meeting.speculate");
+    const grammar = ctx.jsonSchemaToGrammarSync(JSON.stringify(SPECULATION_DECISION_SCHEMA));
+    const key = `speculate-${++speculationSeq}`;
+    yield* race([
+      scoped(function* () {
+        let agent: Agent | null = null;
+        yield* ensure(function* () {
+          if (!agent) return;
+          const owned = agent;
+          agent = null;
+          try { yield* pool.prune(owned); } catch { /* already gone */ }
+        });
+        agent = yield* pool.spawn({ content: prompt, systemPrompt: "", key, assignedAbility: SPECULATION, enableThinking: false, eagerGrammar: grammar, eagerGrammarOrder: "sampleFirst" });
+        const agentId = agent.id;
+        trace({ type: "meeting:speculate", requestId: request.id, trigger: request.trigger, agentId, key });
+        const final = yield* pool.waitFor(agent);
+        const raw = (final.result ?? "").trim();
+        let decision: { kind?: unknown; message?: unknown } | null = null;
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) decision = parsed as { kind?: unknown; message?: unknown };
+        } catch { /* malformed structured output is treated as silent */ }
+        const message = typeof decision?.message === "string" ? decision.message.trim() : "";
+        if (decision?.kind !== "respond" || message === "") {
+          trace({ type: "meeting:speculateDecision", requestId: request.id, agentId, decision: "silent", text: raw });
+          const owned = agent;
+          agent = null;
+          yield* pool.prune(owned);
+          return false;
+        }
+        const text = message;
+        try {
+          const owned = agent;
+          agent = null;
+          yield* pool.prune(owned);
+          const moved = yield* pool.appendAssistantTurnToSpine(text);
+          trace({ type: "meeting:speculateDecision", requestId: request.id, agentId, decision: "respond", text, moved });
+          yield* stream.speak(text);
+          return true;
+        } catch (error) {
+          trace({ type: "meeting:speculateDecision", requestId: request.id, agentId, decision: "stale", text });
+          return false;
+        }
+      }),
+      scoped(function* () {
+        const speech = yield* speechSignal;
+        yield* speech.next();
+        return false;
+      }),
+      scoped(function* () {
+        const readerEnd = yield* readerEndSignal;
+        yield* readerEnd.next();
+        return false;
+      }),
+      scoped(function* () {
+        const change = yield* changeSignal;
+        yield* change.next();
+        return false;
+      }),
+      ...([...delegated].map(([, task]) => scoped(function* () {
         yield* pool.waitFor(task.agent);
         return false;
       }))),
@@ -921,16 +996,16 @@ function* meeting(
           const request = pendingChange;
           pendingChange = null;
           trace({ type: "meeting:woke", by: "change", requestId: request.id });
-          yield* prewarm(pool, request);
+          if (yield* prewarm(pool, request)) yield* speculate(pool, request);
           continue;
         }
         trace({ type: "meeting:waiting", for: "reader", tasks: [...delegated.keys()] });
         const first = yield* race([
-          call(function* (): Operation<{ over: boolean } | { n: number; final: Agent } | { change: true }> { return { over: (yield* somethingHeard.next()).done === true }; }),
-          ...([...delegated].map(([number, task]) => call(function* (): Operation<{ over: boolean } | { n: number; final: Agent } | { change: true }> {
+          scoped(function* (): Operation<{ over: boolean } | { n: number; final: Agent } | { change: true }> { return { over: (yield* somethingHeard.next()).done === true }; }),
+          ...([...delegated].map(([number, task]) => scoped(function* (): Operation<{ over: boolean } | { n: number; final: Agent } | { change: true }> {
             return { n: number, final: yield* pool.waitFor(task.agent) };
           }))),
-          call(function* (): Operation<{ over: boolean } | { n: number; final: Agent } | { change: true }> {
+          scoped(function* (): Operation<{ over: boolean } | { n: number; final: Agent } | { change: true }> {
             yield* changeWake.next();
             changeQueued = false;
             return { change: true };
