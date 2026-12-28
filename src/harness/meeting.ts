@@ -38,7 +38,7 @@ import { Attachments, Ctx, Events, EvictionRefused, FastForwardRefused, NullTrac
 import type { TraceBody } from "@lloyal-labs/lloyal-agents";
 import type { Agent, Orchestrator, PoolContext, Tool } from "@lloyal-labs/lloyal-agents";
 import { liveVisualAttention } from "@lloyal-labs/live";
-import type { LiveAdmission, LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, PerceptionAdmission, VisualAttention } from "@lloyal-labs/live";
+import type { FrameObservation, LiveAdmission, LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, PerceptionAdmission, PerceptionSnapshot, VisualAttention } from "@lloyal-labs/live";
 import { ability, abilityToc, citedReport, participating, renderAgentPreamble, renderSpine, service, useWire } from "@lloyal-labs/rig";
 import { CreateTasks, ReadTasks, Tasks } from "@lloyal-labs/conversation-ability";
 import type { Ability, Handlers, OcrReading } from "@lloyal-labs/rig";
@@ -54,6 +54,8 @@ const MEETING = "meeting";
 /** The most OCR text one frame note carries; the detail image remains available to `look` for the rest. */
 const OCR_NOTE_MAX_CHARS = 600;
 const OCR_CHROME = /\bFile Edit View History Bookmarks Profiles Tab Window Help\b/;
+/** Structured decision contract for a change observation. */
+const VISUAL_CORTEX_KEEP = 6;
 /** Structured decision contract for a change observation. */
 const SPECULATION_DECISION_SCHEMA = {
   type: "object",
@@ -527,6 +529,34 @@ function* meeting(
   const changeSignal = createSignal<void, void>();
   let readerEnded = false;
   let speakingNow = false;
+  // The visual cortex: gated observations stream onto the spine's rolling visual region at the pool's safe point.
+  // The pool's spine lane defers append/evict while a keepable child holds the spine; the latest pending observation
+  // is coalesced here until the lane admits it.
+  let pendingObservation: FrameObservation | null = null;
+  let cortexAdmittedMs = -Infinity;
+  const cortexWake = createQueue<void, void>();
+  const cortexWaiters: { atMs: number; resolve: () => void }[] = [];
+  const markCortex = (endMs: number): void => {
+    if (endMs > cortexAdmittedMs) cortexAdmittedMs = endMs;
+    for (let i = cortexWaiters.length - 1; i >= 0; i--) {
+      const waiter = cortexWaiters[i]!;
+      if (cortexAdmittedMs >= waiter.atMs) {
+        cortexWaiters.splice(i, 1);
+        waiter.resolve();
+      }
+    }
+  };
+  function* waitCortex(atMs: number): Operation<void> {
+    if (cortexAdmittedMs >= atMs) return;
+    const waiter = withResolvers<void>();
+    const entry = { atMs, resolve: waiter.resolve };
+    cortexWaiters.push(entry);
+    try { yield* waiter.operation; }
+    finally {
+      const i = cortexWaiters.indexOf(entry);
+      if (i >= 0) cortexWaiters.splice(i, 1);
+    }
+  }
   yield* spawn(function* () {
     for (let next = yield* admission.requests.next(); !next.done; next = yield* admission.requests.next()) {
       pendingChange = next.value;
@@ -555,6 +585,15 @@ function* meeting(
         const track = stream.tracks.get(fact.track);
         const at = (sample: number): number | null => (track ? Math.round(Date.now() - (track.startedAt + (sample / track.sampleRate) * 1000)) : null);
         if (bargeIn) { lastBargeHearing = fact.id; bargeIn(Date.now()); }
+      }
+      else if (fact.type === "frames") {
+        const track = stream.tracks.get(fact.track);
+        const source = track?.source ?? fact.track;
+        const observation = perception.current(source, fact.track);
+        if (observation) {
+          pendingObservation = observation;
+          cortexWake.add();
+        }
       }
       else if (fact.type === "played" && fact.track === VOICE) {
         played = fact.sample;
@@ -586,15 +625,14 @@ function* meeting(
 
   const callTime = (ms: number): string => `${Math.floor(ms / 60000)}m${((ms % 60000) / 1000).toFixed(2)}s`;
 
-  /** One frame note for an utterance or change admission: capture time, selection time, and the age the model is
-   *  looking at. OCR text is awaited only for the latest detail. */
-  function* frameNote(request: PerceptionAdmission): Operation<{ note: string; alreadyLiveNote: string; notedLines?: readonly string[] }> {
-    const snapshot = request.snapshot;
+  /** One frame note for a resolved snapshot: capture time, selection time, and the age the model is looking at.
+   *  OCR text is awaited only for the latest detail. */
+  function* frameNote(snapshot: PerceptionSnapshot, triggerAtMs: number): Operation<{ note: string; alreadyLiveNote: string; notedLines?: readonly string[] }> {
     const details = snapshot.moments.flatMap((m) => m.detailIds);
     const latest = snapshot.observations.at(-1);
-    const capturedAtMs = latest ? Math.max(0, latest.endMs - openedAt) : Math.max(0, request.trigger.atMs - openedAt);
-    const selectedAtMs = Math.max(0, request.trigger.atMs - openedAt);
-    const ageMs = latest ? Math.max(0, request.trigger.atMs - latest.endMs) : 0;
+    const capturedAtMs = latest ? Math.max(0, latest.endMs - openedAt) : Math.max(0, triggerAtMs - openedAt);
+    const selectedAtMs = Math.max(0, triggerAtMs - openedAt);
+    const ageMs = latest ? Math.max(0, triggerAtMs - latest.endMs) : 0;
     let text = "";
     let notedLines: readonly string[] | undefined;
     const entry = latest ? ocrCache?.get(latest.detail.digest) : undefined;
@@ -664,7 +702,7 @@ function* meeting(
         });
         if (request) {
           const snapshot = request.snapshot;
-          const { note, alreadyLiveNote, notedLines } = yield* frameNote(request);
+          const { note, alreadyLiveNote, notedLines } = yield* frameNote(snapshot, request.trigger.atMs);
           if (visual) {
             const visualAdmission = yield* visual.admitSnapshot(snapshot, note, { alreadyLiveNote });
             if (visualAdmission.kind === "admitted" && !visualAdmission.alreadyLive && notedLines) ocrLines.set(snapshot.source, notedLines);
@@ -855,37 +893,24 @@ function* meeting(
     if (!stopped) found.push({ task: wordsOf(task), findings: findings || "Nothing came of it.", movedOn: readerTurns > task.askedAt });
   }
 
-  /** A change admission pre-warms the spine without spawning a turn or speaking. */
+  /** A change trigger waits for the visual cortex to admit the observation, then lets speculation read the spine. */
   function* prewarm(pool: PoolContext, request: PerceptionAdmission): Operation<boolean> {
-    const attention = visual;
-    if (!attention || readerEnded || speakingNow || heardSince.length > 0) return false;
-    const snapshot = request.snapshot;
-    const began = Date.now();
+    if (!visual || readerEnded || speakingNow || heardSince.length > 0) return false;
+    const trigger = request.trigger;
+    const recent = perception.recentObservations().filter((o) => o.source === request.source && o.track === request.track && o.endMs <= trigger.atMs).at(-1);
+    if (recent && recent.endMs > cortexAdmittedMs && (!pendingObservation || recent.endMs > pendingObservation.endMs)) {
+      pendingObservation = recent;
+      cortexWake.add();
+    }
     const admitted = yield* race([
       scoped(function* () {
-        const noteStarted = Date.now();
-        const { note, alreadyLiveNote, notedLines } = yield* frameNote(request);
-        const noteMs = Date.now() - noteStarted;
-        const admitStarted = Date.now();
-        const visualAdmission = yield* attention.admitSnapshot(snapshot, note, { alreadyLiveNote });
-        const admitMs = Date.now() - admitStarted;
-        if (visualAdmission.kind === "admitted" && !visualAdmission.alreadyLive && notedLines) ocrLines.set(snapshot.source, notedLines);
-        if (visualAdmission.kind === "admitted") {
-          try { yield* pool.evictOldMedia(6); }
-          catch (error) { if (!(error instanceof EvictionRefused)) throw error; }
-        }
+        yield* waitCortex(trigger.atMs);
         trace({
           type: "meeting:prewarm",
           requestId: request.id,
-          trigger: request.trigger,
-          outcome: visualAdmission.kind,
-          ...(visualAdmission.kind === "admitted"
-            ? { alreadyLive: visualAdmission.alreadyLive, moved: visualAdmission.moved }
-            : {}),
-          note: visualAdmission.kind === "admitted" && visualAdmission.alreadyLive ? alreadyLiveNote : note,
-          ms: Date.now() - began,
-          noteMs,
-          admitMs,
+          trigger,
+          outcome: "admitted",
+          note: "",
         });
         return true;
       }),
@@ -987,6 +1012,63 @@ function* meeting(
     visual = yield* liveVisualAttention({ pool, store: attachmentsStore });
     // The agent picks up by greeting the person: a turn of the app's own, before anything is heard.
     yield* turn(pool, null, render("meeting.greeting"), 0);
+    cortexWake.add();
+    const attention = visual;
+    const initialObservation = perception.recentObservations().at(-1);
+    if (initialObservation && (!pendingObservation || initialObservation.endMs > pendingObservation.endMs)) {
+      pendingObservation = initialObservation;
+      cortexWake.add();
+    }
+    yield* spawn(function* () {
+      for (;;) {
+        yield* cortexWake.next();
+        while (pendingObservation) {
+          const observation = pendingObservation;
+          pendingObservation = null;
+          const snapshot = perception.snapshotForUtterance({
+            source: observation.source,
+            track: observation.track,
+            startMs: observation.timeMs,
+            endMs: observation.endMs,
+            lookbackMs: 0,
+            slots: 1,
+          });
+          if (!snapshot || snapshot.observations.length === 0) {
+            markCortex(observation.endMs);
+            continue;
+          }
+          const began = Date.now();
+          const { note, alreadyLiveNote, notedLines } = yield* frameNote(snapshot, observation.endMs);
+          const visualAdmission = yield* attention.admitSnapshot(snapshot, note, { alreadyLiveNote });
+          if (visualAdmission.kind === "admitted" && !visualAdmission.alreadyLive && notedLines) ocrLines.set(snapshot.source, notedLines);
+          trace({
+            type: "meeting:cortex",
+            observationId: observation.id,
+            source: observation.source,
+            track: observation.track,
+            outcome: visualAdmission.kind,
+            ...(visualAdmission.kind === "admitted"
+              ? { alreadyLive: visualAdmission.alreadyLive, moved: visualAdmission.moved }
+              : {}),
+            note: visualAdmission.kind === "admitted" && visualAdmission.alreadyLive ? alreadyLiveNote : note,
+            ms: Date.now() - began,
+          });
+          if (visualAdmission.kind === "admitted") {
+            try { yield* pool.evictOldMedia(VISUAL_CORTEX_KEEP); }
+            catch (error) { if (!(error instanceof EvictionRefused)) throw error; }
+            markCortex(observation.endMs);
+          } else if (visualAdmission.kind === "refused") {
+            // The pool refuses a deferred spine mutation when nothing can make progress (for example while a
+            // conversation clause waits to be spoken). Keep this observation pending and retry at the next safe wake.
+            const current = pendingObservation as FrameObservation | null;
+            if (!current || observation.endMs >= current.endMs) pendingObservation = observation;
+            break;
+          } else {
+            markCortex(observation.endMs);
+          }
+        }
+      }
+    });
     for (let n = 1; ; n++) {
       // Until the reader has said something or a finding waits to be said, the orchestrator waits on whichever
       // comes first: its wake, or one of the sub-agents at work stopping for good. A sub-agent that stopped while
@@ -997,6 +1079,7 @@ function* meeting(
           pendingChange = null;
           trace({ type: "meeting:woke", by: "change", requestId: request.id });
           if (yield* prewarm(pool, request)) yield* speculate(pool, request);
+          cortexWake.add();
           continue;
         }
         trace({ type: "meeting:waiting", for: "reader", tasks: [...delegated.keys()] });
@@ -1038,12 +1121,15 @@ function* meeting(
           ? { startSample: Math.min(...pieces.map((piece) => piece.startSample)), endSample: Math.max(...pieces.map((piece) => piece.endSample)) }
           : undefined;
         const dropped = yield* turn(pool, last, running.length > 0 ? render("meeting.turn", { running, said }) : said, n, words, span);
+        cortexWake.add();
         carried = dropped ? said : "";
       } else {
         // Nobody is talking and something has come back: the agent says what came of it. Talked over before any of
         // it was due to sound, it waits its turn again.
         const done = found.shift()!;
-        if (yield* turn(pool, null, render("meeting.found", done), n)) found.unshift(done);
+        const dropped = yield* turn(pool, null, render("meeting.found", done), n);
+        cortexWake.add();
+        if (dropped) found.unshift(done);
       }
     }
   };
