@@ -38,10 +38,11 @@ import { Attachments, Ctx, Events, EvictionRefused, FastForwardRefused, NullTrac
 import type { TraceBody } from "@lloyal-labs/lloyal-agents";
 import type { Agent, Orchestrator, PoolContext, Tool } from "@lloyal-labs/lloyal-agents";
 import { liveVisualAttention } from "@lloyal-labs/live";
-import type { FrameObservation, LiveAdmission, LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, PerceptionAdmission, PerceptionSnapshot, VisualAttention } from "@lloyal-labs/live";
+import type { ChangeTriggerRequest, FrameObservation, LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, LiveTriggers, VisualAttention } from "@lloyal-labs/live";
 import { ability, abilityToc, citedReport, participating, renderAgentPreamble, renderSpine, service, useWire } from "@lloyal-labs/rig";
 import { CreateTasks, ReadTasks, Tasks } from "@lloyal-labs/conversation-ability";
 import type { Ability, Handlers, OcrReading } from "@lloyal-labs/rig";
+import { attachmentId } from "@lloyal-labs/media";
 import type { Attachment } from "@lloyal-labs/media";
 import type { Execution } from "@lloyal-labs/rig";
 import type { Command, MeetingTaskState, MeetingTurnEnd, WorkflowEvent } from "../protocol.js";
@@ -54,7 +55,7 @@ const MEETING = "meeting";
 /** The most OCR text one frame note carries; the detail image remains available to `look` for the rest. */
 const OCR_NOTE_MAX_CHARS = 600;
 const OCR_CHROME = /\bFile Edit View History Bookmarks Profiles Tab Window Help\b/;
-/** Structured decision contract for a change observation. */
+/** The newest live media records kept in the spine's rolling visual region. */
 const VISUAL_CORTEX_KEEP = 6;
 /** Structured decision contract for a change observation. */
 const SPECULATION_DECISION_SCHEMA = {
@@ -230,8 +231,8 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
   return {
     handlers: { *toggle_thinking() { yield* thinkingToggled.send(); } },
     join: function* join(stream, context) {
-      const { perception, admission } = context;
-      if (!perception || !admission) return stream.close("This harness did not offer live perception.");
+      const { perception, triggers } = context;
+      if (!perception || !triggers) return stream.close("This harness did not offer live perception.");
       const facts = stream.facts;
       // A stream opened only to read an answer aloud never carries the reader's track, and is never a meeting.
       if (!(yield* joins(facts, READER))) return;
@@ -240,7 +241,7 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
       const parent = (yield* TraceParent.get()) ?? null;
       const log = (event: { type: `meeting:${string}` } & Record<string, unknown>): void =>
         writeTrace(writer, parent, { ...event, stream: stream.address } as TraceBody);
-      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts, admission, ocr));
+      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts, triggers, ocr));
       // The stream going ends the meeting; the meeting going, to other work or a failure, ends the stream.
       yield* ensure(function* () {
         log({ type: "meeting:left", running: run.current });
@@ -255,7 +256,7 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
 
 function* meeting(
   stream: LiveStream, session: Session, run: Execution, trace: (event: { type: `meeting:${string}` } & Record<string, unknown>) => void,
-  thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>, admission: LiveAdmission,
+  thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>, triggers: LiveTriggers,
   ocrCache?: OcrCache,
 ): Operation<void> {
   const ctx = yield* Ctx.expect();
@@ -520,7 +521,7 @@ function* meeting(
   // pieces, and each piece is not a turn of its own.
   const heardSince: Extract<LiveFact, { type: "heard" }>[] = [];
   const somethingHeard = createQueue<void, void>();
-  let pendingChange: PerceptionAdmission | null = null;
+  let pendingChange: ChangeTriggerRequest | null = null;
   let changeQueued = false;
   let speculationSeq = 0;
   const changeWake = createQueue<void, void>();
@@ -562,8 +563,16 @@ function* meeting(
       if (i >= 0) cortexWaiters.splice(i, 1);
     }
   }
+  const latestObservationThrough = (endMs: number): FrameObservation | undefined => {
+    let latest: FrameObservation | undefined;
+    for (const observation of perception.recentObservations()) {
+      if (observation.endMs > endMs) continue;
+      if (!latest || observation.endMs > latest.endMs || (observation.endMs === latest.endMs && observation.sequence > latest.sequence)) latest = observation;
+    }
+    return latest;
+  };
   yield* spawn(function* () {
-    for (let next = yield* admission.requests.next(); !next.done; next = yield* admission.requests.next()) {
+    for (let next = yield* triggers.requests.next(); !next.done; next = yield* triggers.requests.next()) {
       pendingChange = next.value;
       changeSignal.send();
       if (!changeQueued) { changeQueued = true; changeWake.add(); }
@@ -630,43 +639,35 @@ function* meeting(
 
   const callTime = (ms: number): string => `${Math.floor(ms / 60000)}m${((ms % 60000) / 1000).toFixed(2)}s`;
 
-  /** One frame note for a resolved snapshot: capture time, selection time, and the age the model is looking at.
+  /** One frame note for a cortex observation: capture time and the detail image id.
    *  OCR text is awaited only for the latest detail. */
-  function* frameNote(snapshot: PerceptionSnapshot, triggerAtMs: number): Operation<{ note: string; alreadyLiveNote: string; notedLines?: readonly string[] }> {
-    const details = snapshot.moments.flatMap((m) => m.detailIds);
-    const latest = snapshot.observations.at(-1);
-    const capturedAtMs = latest ? Math.max(0, latest.endMs - openedAt) : Math.max(0, triggerAtMs - openedAt);
-    const selectedAtMs = Math.max(0, triggerAtMs - openedAt);
-    const ageMs = latest ? Math.max(0, triggerAtMs - latest.endMs) : 0;
+  function* frameNote(observation: FrameObservation): Operation<{ note: string; notedLines?: readonly string[] }> {
+    const capturedAtMs = Math.max(0, observation.endMs - openedAt);
     let text = "";
     let notedLines: readonly string[] | undefined;
-    const entry = latest ? ocrCache?.get(latest.detail.digest) : undefined;
-    if (latest && entry) {
-      ocrCache?.prioritize(latest.detail.digest);
+    const entry = ocrCache?.get(observation.detail.digest);
+    if (entry) {
+      ocrCache?.prioritize(observation.detail.digest);
       const wasSettled = entry.settledAt !== undefined;
       const started = Date.now();
       const reading = yield* until(entry.promise);
       const waited = Date.now() - started;
       if (entry.error) {
-        trace({ type: "meeting:ocr", digest: latest.detail.digest, cached: wasSettled, ms: waited, totalMs: (entry.settledAt ?? Date.now()) - entry.startedAt, error: entry.error });
+        trace({ type: "meeting:ocr", digest: observation.detail.digest, cached: wasSettled, ms: waited, totalMs: (entry.settledAt ?? Date.now()) - entry.startedAt, error: entry.error });
       } else if (reading) {
-        const noted = ocrNoteText(reading, ocrLines.get(snapshot.source));
+        const noted = ocrNoteText(reading, ocrLines.get(observation.source));
         text = noted.text;
         notedLines = noted.lines;
-        trace({ type: "meeting:ocr", digest: latest.detail.digest, cached: wasSettled, ms: waited, totalMs: (entry.settledAt ?? Date.now()) - entry.startedAt, chars: text.length });
+        trace({ type: "meeting:ocr", digest: observation.detail.digest, cached: wasSettled, ms: waited, totalMs: (entry.settledAt ?? Date.now()) - entry.startedAt, chars: text.length });
       }
     }
-    const detail = details.at(-1) ?? "";
-    const vars = {
-      source: snapshot.source,
-      capturedAt: callTime(capturedAtMs),
-      selectedAt: callTime(selectedAtMs),
-      age: `${(ageMs / 1000).toFixed(2)}s`,
-      detail,
-    };
     return {
-      note: render("meeting.frame", { ...vars, reused: false, text }),
-      alreadyLiveNote: render("meeting.frame", { ...vars, reused: true, text: "" }),
+      note: render("meeting.frame", {
+        source: observation.source,
+        capturedAt: callTime(capturedAtMs),
+        detail: attachmentId(observation.detail),
+        text,
+      }),
       ...(notedLines ? { notedLines } : {}),
     };
   }
@@ -688,7 +689,6 @@ function* meeting(
     const endSample = span?.endSample ?? heard?.endSample;
     const spokeUntil = heard && track && endSample !== undefined
       ? track.startedAt + (endSample / track.sampleRate) * 1000 : heardAt;
-    const sequencesBefore = store.available;
     const barged = withResolvers<number>();
     let heardBeforeReply = false;
     // Partial speech during OCR/admission is a correction already underway: register barge-in before prefill so
@@ -697,53 +697,29 @@ function* meeting(
     // While the call still rings the agent is joining, whatever it is writing: the ring ends on its first words.
     const heardBeforePrefill = heardSince.length;
     if (heard && track && startSample !== undefined && endSample !== undefined) {
-      const window = perception.utteranceWindow(heard, span);
-      if (window) {
-        const request = admission.requestUtterance({
-          startMs: window.startMs,
-          endMs: window.endMs,
-          ...(heard ? { utteranceId: heard.id } : {}),
-          ...(words ? { text: words } : {}),
-        });
-        if (request) {
-          const snapshot = request.snapshot;
-          const { note, alreadyLiveNote, notedLines } = yield* frameNote(snapshot, request.trigger.atMs);
-          if (visual) {
-            const visualAdmission = yield* visual.admitSnapshot(snapshot, note, { alreadyLiveNote });
-            if (visualAdmission.kind === "admitted" && !visualAdmission.alreadyLive && notedLines) ocrLines.set(snapshot.source, notedLines);
-            if (visualAdmission.kind === "admitted" && pendingChange
-                && pendingChange.track === request.track
-                && pendingChange.trigger.kind === "change"
-                && pendingChange.trigger.atMs <= request.trigger.atMs) {
-              pendingChange = null;
-            }
-            trace({
-              type: "meeting:visual",
-              n,
-              requestId: request.id,
-              outcome: visualAdmission.kind,
-              ...(visualAdmission.kind === "admitted"
-                ? { alreadyLive: visualAdmission.alreadyLive, moved: visualAdmission.moved, roots: visualAdmission.roots.length, detailIds: visualAdmission.detailIds, media: visualAdmission.media }
-                : {}),
-              note: visualAdmission.kind === "admitted" && visualAdmission.alreadyLive ? alreadyLiveNote : note,
-              observations: snapshot.observations.map((o) => ({
-                id: o.id,
-                source: o.source,
-                track: o.track,
-                timeMs: o.timeMs,
-                endMs: o.endMs,
-                timesMs: o.timesMs,
-                rootDigests: o.roots.map((r) => r.digest),
-                detailDigest: o.detail.digest,
-              })),
-            });
-          }
+      const cutoffMs = track.startedAt + (endSample / track.sampleRate) * 1000;
+      const latest = latestObservationThrough(cutoffMs);
+      if (latest && latest.endMs > cortexAdmittedMs) {
+        if (!pendingObservation || latest.endMs > pendingObservation.endMs) pendingObservation = latest;
+        wakeCortex();
+        const ready = yield* race([
+          scoped(function* () { yield* waitCortex(latest.endMs); return true; }),
+          scoped(function* () { yield* barged.operation; return false; }),
+          scoped(function* () {
+            const end = yield* readerEndSignal;
+            yield* end.next();
+            return false;
+          }),
+        ]);
+        if (!ready) {
+          bargeIn = null;
+          return true;
         }
       }
     }
-    // Speech that arrived while the visual context was being admitted belongs to the next turn, not this one:
-    // drop this turn before spawning so its reply cannot speak over the correction already waiting. Partial
-    // speech counts even before its final transcript arrives.
+    // Speech that arrived while the cortex was catching up belongs to the next turn, not this one: drop this turn
+    // before spawning so its reply cannot speak over the correction already waiting. Partial speech counts even
+    // before its final transcript arrives.
     if (heardSince.length > heardBeforePrefill || heardBeforeReply) {
       bargeIn = null;
       return true;
@@ -868,8 +844,6 @@ function* meeting(
         outcome = { kept: false, why: error instanceof Error ? error.message : String(error) };
       }
     }
-    try { yield* pool.evictOldMedia(6); }
-    catch (error) { if (!(error instanceof EvictionRefused)) throw error; }
     owed = owesEnding(owed, { kept: outcome.kept === "fast-forward", cut: bargedAt !== null && kept > 0 });
     replies.delete(agent.id);
     askedIn.delete(agent.id);
@@ -898,27 +872,19 @@ function* meeting(
     if (!stopped) found.push({ task: wordsOf(task), findings: findings || "Nothing came of it.", movedOn: readerTurns > task.askedAt });
   }
 
-  /** A change trigger waits for the visual cortex to admit the observation, then lets speculation read the spine. */
-  function* prewarm(pool: PoolContext, request: PerceptionAdmission): Operation<boolean> {
-    if (!visual || readerEnded || speakingNow || heardSince.length > 0) return false;
+  /** Fork a speculative continuation after a change observation is admitted; keep only a real response. */
+  function* speculate(pool: PoolContext, request: ChangeTriggerRequest): Operation<void> {
+    if (!visual || readerEnded || speakingNow || heardSince.length > 0) return;
     const trigger = request.trigger;
-    const recent = perception.recentObservations().filter((o) => o.source === request.source && o.track === request.track && o.endMs <= trigger.atMs).at(-1);
+    const recent = perception.recentObservations()
+      .filter((o) => o.source === trigger.source && o.track === trigger.track && o.endMs <= trigger.atMs)
+      .at(-1);
     if (recent && recent.endMs > cortexAdmittedMs && (!pendingObservation || recent.endMs > pendingObservation.endMs)) {
       pendingObservation = recent;
       wakeCortex();
     }
-    const admitted = yield* race([
-      scoped(function* () {
-        yield* waitCortex(trigger.atMs);
-        trace({
-          type: "meeting:prewarm",
-          requestId: request.id,
-          trigger,
-          outcome: "admitted",
-          note: "",
-        });
-        return true;
-      }),
+    const ready = yield* race([
+      scoped(function* () { yield* waitCortex(trigger.atMs); return true; }),
       scoped(function* () {
         const speech = yield* speechSignal;
         yield* speech.next();
@@ -939,12 +905,7 @@ function* meeting(
         return false;
       }))),
     ]);
-    return admitted === true;
-  }
-
-  /** Fork a speculative continuation after a change observation is admitted; keep only a real response. */
-  function* speculate(pool: PoolContext, request: PerceptionAdmission): Operation<void> {
-    if (!visual || readerEnded || speakingNow || heardSince.length > 0) return;
+    if (!ready) return;
     const prompt = render("meeting.speculate");
     const grammar = ctx.jsonSchemaToGrammarSync(JSON.stringify(SPECULATION_DECISION_SCHEMA));
     const key = `speculate-${++speculationSeq}`;
@@ -959,7 +920,7 @@ function* meeting(
         });
         agent = yield* pool.spawn({ content: prompt, systemPrompt: "", key, assignedAbility: SPECULATION, enableThinking: false, eagerGrammar: grammar, eagerGrammarOrder: "sampleFirst" });
         const agentId = agent.id;
-        trace({ type: "meeting:speculate", requestId: request.id, trigger: request.trigger, agentId, key });
+        trace({ type: "meeting:speculate", requestId: request.id, trigger, agentId, key });
         const final = yield* pool.waitFor(agent);
         const raw = (final.result ?? "").trim();
         let decision: { kind?: unknown; message?: unknown } | null = null;
@@ -1031,22 +992,10 @@ function* meeting(
         while (pendingObservation) {
           const observation = pendingObservation;
           pendingObservation = null;
-          const snapshot = perception.snapshotForUtterance({
-            source: observation.source,
-            track: observation.track,
-            startMs: observation.timeMs,
-            endMs: observation.endMs,
-            lookbackMs: 0,
-            slots: 1,
-          });
-          if (!snapshot || snapshot.observations.length === 0) {
-            markCortex(observation.endMs);
-            continue;
-          }
           const began = Date.now();
-          const { note, alreadyLiveNote, notedLines } = yield* frameNote(snapshot, observation.endMs);
-          const visualAdmission = yield* attention.admitSnapshot(snapshot, note, { alreadyLiveNote });
-          if (visualAdmission.kind === "admitted" && !visualAdmission.alreadyLive && notedLines) ocrLines.set(snapshot.source, notedLines);
+          const { note, notedLines } = yield* frameNote(observation);
+          const visualAdmission = yield* attention.admitObservation(observation, note);
+          if (visualAdmission.kind === "admitted" && !visualAdmission.alreadyLive && notedLines) ocrLines.set(observation.source, notedLines);
           trace({
             type: "meeting:cortex",
             observationId: observation.id,
@@ -1056,14 +1005,16 @@ function* meeting(
             ...(visualAdmission.kind === "admitted"
               ? { alreadyLive: visualAdmission.alreadyLive, moved: visualAdmission.moved }
               : {}),
-            note: visualAdmission.kind === "admitted" && visualAdmission.alreadyLive ? alreadyLiveNote : note,
+            note: visualAdmission.kind === "admitted" && visualAdmission.alreadyLive ? "" : note,
             ms: Date.now() - began,
           });
           if (visualAdmission.kind === "admitted") {
-            try { yield* pool.evictOldMedia(VISUAL_CORTEX_KEEP); }
-            catch (error) { if (!(error instanceof EvictionRefused)) throw error; }
+            if (!visualAdmission.alreadyLive) {
+              try { yield* pool.evictOldMedia(VISUAL_CORTEX_KEEP); }
+              catch (error) { if (!(error instanceof EvictionRefused)) throw error; }
+            }
             markCortex(observation.endMs);
-          } else if (visualAdmission.kind === "refused") {
+          } else {
             // The pool refuses a deferred spine mutation when nothing can make progress (for example while a
             // conversation clause waits to be spoken). Keep the newest observation pending and wait for the
             // orchestrator's next safe wake before retrying; frame wakes alone must not retry during a hold.
@@ -1071,8 +1022,6 @@ function* meeting(
             if (!current || observation.endMs >= current.endMs) pendingObservation = observation;
             cortexBlocked = true;
             break;
-          } else {
-            markCortex(observation.endMs);
           }
         }
       }
@@ -1086,7 +1035,7 @@ function* meeting(
           const request = pendingChange;
           pendingChange = null;
           trace({ type: "meeting:woke", by: "change", requestId: request.id });
-          if (yield* prewarm(pool, request)) yield* speculate(pool, request);
+          yield* speculate(pool, request);
           wakeCortex();
           continue;
         }
