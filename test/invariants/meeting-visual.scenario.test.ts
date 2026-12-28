@@ -203,6 +203,7 @@ test("a screen frame group is admitted into the meeting and the call continues",
     const turnIndex = run.trace.findIndex((ev) => ev.type === "meeting:turnStarted" && (ev as { n?: number }).n === 1);
     assert.ok(cortexIndex >= 0 && turnIndex > cortexIndex, "the turn waits for the cortex admission before forking");
     assert.ok(run.trace.some((ev) => ev.type === "spine:closedTurn"));
+    assert.equal(run.trace.filter((ev) => ev.type === "spine:closedTurnRefused").length, 0, "the cortex waits for a safe point instead of being refused");
     assert.equal(run.events.filter((ev) => ev.type === "ui:error").length, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

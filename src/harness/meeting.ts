@@ -34,11 +34,11 @@
 import { call, createChannel, createQueue, createSignal, each, ensure, race, scoped, sleep, spawn, until, withResolvers } from "effection";
 import type { Channel, Operation, Subscription } from "effection";
 import type { Branch, Session } from "@lloyal-labs/sdk";
-import { Attachments, Ctx, Events, EvictionRefused, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
+import { Attachments, Ctx, Events, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
 import type { TraceBody } from "@lloyal-labs/lloyal-agents";
 import type { Agent, Orchestrator, PoolContext, Tool } from "@lloyal-labs/lloyal-agents";
-import { liveVisualAttention } from "@lloyal-labs/live";
-import type { ChangeTriggerRequest, FrameObservation, LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, LiveTriggers, VisualAttention } from "@lloyal-labs/live";
+import { liveVisualCortex } from "@lloyal-labs/live";
+import type { ChangeTriggerRequest, FrameObservation, LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, VisualCortex } from "@lloyal-labs/live";
 import { ability, abilityToc, citedReport, participating, renderAgentPreamble, renderSpine, service, useWire } from "@lloyal-labs/rig";
 import { CreateTasks, ReadTasks, Tasks } from "@lloyal-labs/conversation-ability";
 import type { Ability, Handlers, OcrReading } from "@lloyal-labs/rig";
@@ -231,8 +231,8 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
   return {
     handlers: { *toggle_thinking() { yield* thinkingToggled.send(); } },
     join: function* join(stream, context) {
-      const { perception, triggers } = context;
-      if (!perception || !triggers) return stream.close("This harness did not offer live perception.");
+      const { perception, triggers, observations } = context;
+      if (!perception || !triggers || !observations) return stream.close("This harness did not offer live perception.");
       const facts = stream.facts;
       // A stream opened only to read an answer aloud never carries the reader's track, and is never a meeting.
       if (!(yield* joins(facts, READER))) return;
@@ -241,7 +241,7 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
       const parent = (yield* TraceParent.get()) ?? null;
       const log = (event: { type: `meeting:${string}` } & Record<string, unknown>): void =>
         writeTrace(writer, parent, { ...event, stream: stream.address } as TraceBody);
-      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts, triggers, ocr));
+      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts, triggers, observations, ocr));
       // The stream going ends the meeting; the meeting going, to other work or a failure, ends the stream.
       yield* ensure(function* () {
         log({ type: "meeting:left", running: run.current });
@@ -256,14 +256,15 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
 
 function* meeting(
   stream: LiveStream, session: Session, run: Execution, trace: (event: { type: `meeting:${string}` } & Record<string, unknown>) => void,
-  thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>, triggers: LiveTriggers,
+  thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>, triggers: Subscription<ChangeTriggerRequest, void>, observations: Subscription<FrameObservation, void>,
   ocrCache?: OcrCache,
 ): Operation<void> {
   const ctx = yield* Ctx.expect();
   const store = yield* Store.expect();
   const attachmentsStore = yield* Attachments.expect();
   const ocrLines = new Map<string, readonly string[]>();
-  let visual: VisualAttention | null = null;
+  const pendingOcrLines = new Map<string, readonly string[]>();
+  let cortex: VisualCortex | null = null;
   // What the view is told of the meeting, beside what every agent of its pool says of itself on the same wire:
   // that it is on, each task and where it stands, what the agent that talks is doing, and what was said.
   const wire = yield* useWire<WorkflowEvent>();
@@ -530,47 +531,8 @@ function* meeting(
   const changeSignal = createSignal<void, void>();
   let readerEnded = false;
   let speakingNow = false;
-  // The visual cortex: gated observations stream onto the spine's rolling visual region at the pool's safe point.
-  // The pool's spine lane defers append/evict while a keepable child holds the spine; the latest pending observation
-  // is coalesced here until the lane admits it.
-  let pendingObservation: FrameObservation | null = null;
-  let cortexAdmittedMs = -Infinity;
-  const cortexWake = createQueue<void, void>();
-  const cortexWaiters: { atMs: number; resolve: () => void }[] = [];
-  const markCortex = (endMs: number): void => {
-    if (endMs > cortexAdmittedMs) cortexAdmittedMs = endMs;
-    for (let i = cortexWaiters.length - 1; i >= 0; i--) {
-      const waiter = cortexWaiters[i]!;
-      if (cortexAdmittedMs >= waiter.atMs) {
-        cortexWaiters.splice(i, 1);
-        waiter.resolve();
-      }
-    }
-  };
-  function* waitCortex(atMs: number): Operation<void> {
-    if (cortexAdmittedMs >= atMs) return;
-    const waiter = withResolvers<void>();
-    const entry = { atMs, resolve: waiter.resolve };
-    cortexWaiters.push(entry);
-    try { yield* waiter.operation; }
-    finally {
-      const i = cortexWaiters.indexOf(entry);
-      if (i >= 0) cortexWaiters.splice(i, 1);
-    }
-  }
-  const latestObservationThrough = (endMs: number): FrameObservation | undefined => {
-    let latest: FrameObservation | undefined;
-    for (const observation of perception.recentObservations()) {
-      if (observation.endMs > endMs) continue;
-      if (!latest || observation.endMs > latest.endMs || (observation.endMs === latest.endMs && observation.sequence > latest.sequence)) latest = observation;
-    }
-    return latest;
-  };
-  const wakeCortex = (): void => {
-    if (pendingObservation) cortexWake.add();
-  };
   yield* spawn(function* () {
-    for (let next = yield* triggers.requests.next(); !next.done; next = yield* triggers.requests.next()) {
+    for (let next = yield* triggers.next(); !next.done; next = yield* triggers.next()) {
       pendingChange = next.value;
       changeSignal.send();
       if (!changeQueued) { changeQueued = true; changeWake.add(); }
@@ -597,15 +559,6 @@ function* meeting(
         const track = stream.tracks.get(fact.track);
         const at = (sample: number): number | null => (track ? Math.round(Date.now() - (track.startedAt + (sample / track.sampleRate) * 1000)) : null);
         if (bargeIn) { lastBargeHearing = fact.id; bargeIn(Date.now()); }
-      }
-      else if (fact.type === "frames") {
-        const track = stream.tracks.get(fact.track);
-        const source = track?.source ?? fact.track;
-        const observation = perception.current(source, fact.track);
-        if (observation) {
-          pendingObservation = observation;
-          cortexWake.add();
-        }
       }
       else if (fact.type === "played" && fact.track === VOICE) {
         played = fact.sample;
@@ -639,7 +592,7 @@ function* meeting(
 
   /** One frame note for a cortex observation: capture time and the detail image id.
    *  OCR text is awaited only for the latest detail. */
-  function* frameNote(observation: FrameObservation): Operation<{ note: string; notedLines?: readonly string[] }> {
+  function* frameNote(observation: FrameObservation): Operation<string> {
     const capturedAtMs = Math.max(0, observation.endMs - openedAt);
     let text = "";
     let notedLines: readonly string[] | undefined;
@@ -659,15 +612,13 @@ function* meeting(
         trace({ type: "meeting:ocr", digest: observation.detail.digest, cached: wasSettled, ms: waited, totalMs: (entry.settledAt ?? Date.now()) - entry.startedAt, chars: text.length });
       }
     }
-    return {
-      note: render("meeting.frame", {
-        source: observation.source,
-        capturedAt: callTime(capturedAtMs),
-        detail: attachmentId(observation.detail),
-        text,
-      }),
-      ...(notedLines ? { notedLines } : {}),
-    };
+    if (notedLines) pendingOcrLines.set(observation.id, notedLines);
+    return render("meeting.frame", {
+      source: observation.source,
+      capturedAt: callTime(capturedAtMs),
+      detail: attachmentId(observation.detail),
+      text,
+    });
   }
 
   /** One turn: the agent that answers, each clause kept and spoken in its turn, and the spine fast-forwarded to
@@ -694,14 +645,13 @@ function* meeting(
     bargeIn = (at) => { heardBeforeReply = true; barged.resolve(at); };
     // While the call still rings the agent is joining, whatever it is writing: the ring ends on its first words.
     const heardBeforePrefill = heardSince.length;
-    if (heard && track && startSample !== undefined && endSample !== undefined) {
+    if (cortex && heard && track && startSample !== undefined && endSample !== undefined) {
       const cutoffMs = track.startedAt + (endSample / track.sampleRate) * 1000;
-      const latest = latestObservationThrough(cutoffMs);
-      if (latest && latest.endMs > cortexAdmittedMs) {
-        if (!pendingObservation || latest.endMs > pendingObservation.endMs) pendingObservation = latest;
-        wakeCortex();
+      const latest = perception.latestThrough(cutoffMs);
+      if (latest && latest.endMs > cortex.admittedThrough()) {
+        const activeCortex = cortex;
         const ready = yield* race([
-          scoped(function* () { yield* waitCortex(latest.endMs); return true; }),
+          scoped(function* () { return yield* activeCortex.waitFor(latest.endMs); }),
           scoped(function* () { yield* barged.operation; return false; }),
           scoped(function* () {
             const end = yield* readerEndSignal;
@@ -872,17 +822,11 @@ function* meeting(
 
   /** Fork a speculative continuation after a change observation is admitted; keep only a real response. */
   function* speculate(pool: PoolContext, request: ChangeTriggerRequest): Operation<void> {
-    if (!visual || readerEnded || speakingNow || heardSince.length > 0) return;
+    if (!cortex || readerEnded || speakingNow || heardSince.length > 0) return;
     const trigger = request.trigger;
-    const recent = perception.recentObservations()
-      .filter((o) => o.source === trigger.source && o.track === trigger.track && o.endMs <= trigger.atMs)
-      .at(-1);
-    if (recent && recent.endMs > cortexAdmittedMs && (!pendingObservation || recent.endMs > pendingObservation.endMs)) {
-      pendingObservation = recent;
-      wakeCortex();
-    }
+    const activeCortex = cortex;
     const ready = yield* race([
-      scoped(function* () { yield* waitCortex(trigger.atMs); return true; }),
+      scoped(function* () { return yield* activeCortex.waitFor(trigger.atMs); }),
       scoped(function* () {
         const speech = yield* speechSignal;
         yield* speech.next();
@@ -973,54 +917,32 @@ function* meeting(
   const orchestrate: Orchestrator = function* (pool) {
     inPool = pool;
     trace({ type: "meeting:poolOpened", ms: Date.now() - openedAt });
-    visual = yield* liveVisualAttention({ pool, store: attachmentsStore });
+    cortex = yield* liveVisualCortex({
+      pool,
+      observations,
+      store: attachmentsStore,
+      keep: VISUAL_CORTEX_KEEP,
+      note: frameNote,
+      onEvent: (event) => {
+        const notedLines = pendingOcrLines.get(event.observation.id);
+        pendingOcrLines.delete(event.observation.id);
+        if (event.admission.kind === "admitted" && event.admission.alreadyLive === false && notedLines) {
+          ocrLines.set(event.observation.source, notedLines);
+        }
+        trace({
+          type: "meeting:cortex",
+          observationId: event.observation.id,
+          source: event.observation.source,
+          track: event.observation.track,
+          outcome: event.admission.kind,
+          ...(event.admission.kind === "admitted" ? { alreadyLive: event.admission.alreadyLive, moved: event.admission.moved } : {}),
+          note: event.admission.kind === "admitted" && event.admission.alreadyLive ? "" : event.note,
+          ms: event.ms,
+        });
+      },
+    });
     // The agent picks up by greeting the person: a turn of the app's own, before anything is heard.
     yield* turn(pool, null, render("meeting.greeting"), 0);
-    cortexWake.add();
-    const attention = visual;
-    const initialObservation = perception.recentObservations().at(-1);
-    if (initialObservation && (!pendingObservation || initialObservation.endMs > pendingObservation.endMs)) {
-      pendingObservation = initialObservation;
-      cortexWake.add();
-    }
-    yield* spawn(function* () {
-      for (;;) {
-        yield* cortexWake.next();
-        while (pendingObservation) {
-          const observation = pendingObservation;
-          pendingObservation = null;
-          const began = Date.now();
-          const { note, notedLines } = yield* frameNote(observation);
-          const visualAdmission = yield* attention.admitObservation(observation, note);
-          if (visualAdmission.kind === "admitted" && !visualAdmission.alreadyLive && notedLines) ocrLines.set(observation.source, notedLines);
-          trace({
-            type: "meeting:cortex",
-            observationId: observation.id,
-            source: observation.source,
-            track: observation.track,
-            outcome: visualAdmission.kind,
-            ...(visualAdmission.kind === "admitted"
-              ? { alreadyLive: visualAdmission.alreadyLive, moved: visualAdmission.moved }
-              : {}),
-            note: visualAdmission.kind === "admitted" && visualAdmission.alreadyLive ? "" : note,
-            ms: Date.now() - began,
-          });
-          if (visualAdmission.kind === "admitted") {
-            if (!visualAdmission.alreadyLive) {
-              try { yield* pool.evictOldMedia(VISUAL_CORTEX_KEEP); }
-              catch (error) { if (!(error instanceof EvictionRefused)) throw error; }
-            }
-            markCortex(observation.endMs);
-          } else {
-            // The pool refuses a deferred spine mutation when nothing can make progress (for example while a
-            // conversation clause waits to be spoken). Keep this observation pending and retry at the next safe wake.
-            const current = pendingObservation as FrameObservation | null;
-            if (!current || observation.endMs >= current.endMs) pendingObservation = observation;
-            break;
-          }
-        }
-      }
-    });
     for (let n = 1; ; n++) {
       // Until the reader has said something or a finding waits to be said, the orchestrator waits on whichever
       // comes first: its wake, or one of the sub-agents at work stopping for good. A sub-agent that stopped while
@@ -1031,7 +953,6 @@ function* meeting(
           pendingChange = null;
           trace({ type: "meeting:woke", by: "change", requestId: request.id });
           yield* speculate(pool, request);
-          cortexWake.add();
           continue;
         }
         trace({ type: "meeting:waiting", for: "reader", tasks: [...delegated.keys()] });
@@ -1073,14 +994,12 @@ function* meeting(
           ? { startSample: Math.min(...pieces.map((piece) => piece.startSample)), endSample: Math.max(...pieces.map((piece) => piece.endSample)) }
           : undefined;
         const dropped = yield* turn(pool, last, running.length > 0 ? render("meeting.turn", { running, said }) : said, n, words, span);
-        cortexWake.add();
         carried = dropped ? said : "";
       } else {
         // Nobody is talking and something has come back: the agent says what came of it. Talked over before any of
         // it was due to sound, it waits its turn again.
         const done = found.shift()!;
         const dropped = yield* turn(pool, null, render("meeting.found", done), n);
-        cortexWake.add();
         if (dropped) found.unshift(done);
       }
     }
