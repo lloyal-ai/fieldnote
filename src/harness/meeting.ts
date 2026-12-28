@@ -648,10 +648,10 @@ function* meeting(
     if (cortex && heard && track && startSample !== undefined && endSample !== undefined) {
       const cutoffMs = track.startedAt + (endSample / track.sampleRate) * 1000;
       const latest = perception.latestThrough(cutoffMs);
-      if (latest && latest.endMs > cortex.admittedThrough()) {
+      if (latest && latest.endMs > cortex.admittedThrough(latest.track)) {
         const activeCortex = cortex;
         const ready = yield* race([
-          scoped(function* () { return yield* activeCortex.waitFor(latest.endMs); }),
+          scoped(function* () { return yield* activeCortex.waitFor(latest.endMs, latest.track); }),
           scoped(function* () { yield* barged.operation; return false; }),
           scoped(function* () {
             const end = yield* readerEndSignal;
@@ -826,7 +826,7 @@ function* meeting(
     const trigger = request.trigger;
     const activeCortex = cortex;
     const ready = yield* race([
-      scoped(function* () { return yield* activeCortex.waitFor(trigger.atMs); }),
+      scoped(function* () { return yield* activeCortex.waitFor(trigger.atMs, trigger.track); }),
       scoped(function* () {
         const speech = yield* speechSignal;
         yield* speech.next();
@@ -920,6 +920,7 @@ function* meeting(
     cortex = yield* liveVisualCortex({
       pool,
       observations,
+      trackEnds: stream.trackEnds,
       store: attachmentsStore,
       keep: VISUAL_CORTEX_KEEP,
       note: frameNote,
@@ -935,7 +936,9 @@ function* meeting(
           source: event.observation.source,
           track: event.observation.track,
           outcome: event.admission.kind,
-          ...(event.admission.kind === "admitted" ? { alreadyLive: event.admission.alreadyLive, moved: event.admission.moved } : {}),
+          ...(event.admission.kind === "admitted"
+            ? { alreadyLive: event.admission.alreadyLive, moved: event.admission.moved }
+            : { reason: event.admission.reason }),
           note: event.admission.kind === "admitted" && event.admission.alreadyLive ? "" : event.note,
           ms: event.ms,
         });
