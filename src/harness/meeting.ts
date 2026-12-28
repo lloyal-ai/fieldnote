@@ -54,6 +54,16 @@ const MEETING = "meeting";
 /** The most OCR text one frame note carries; the detail image remains available to `look` for the rest. */
 const OCR_NOTE_MAX_CHARS = 600;
 const OCR_CHROME = /\bFile Edit View History Bookmarks Profiles Tab Window Help\b/;
+/** Structured decision contract for a change observation. */
+const SPECULATION_DECISION_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    kind: { type: "string", enum: ["silent", "respond"] },
+    message: { type: "string" },
+  },
+  required: ["kind", "message"],
+};
 
 /** The lines worth noting from one reading, changed against the last reading of that source, capped. */
 function ocrNoteText(reading: OcrReading, previous: readonly string[] | undefined): { text: string; lines: string[] } {
@@ -912,21 +922,29 @@ function* meeting(
   function* speculate(pool: PoolContext, request: PerceptionAdmission): Operation<void> {
     if (!visual || readerEnded || speakingNow || heardSince.length > 0) return;
     const prompt = render("meeting.speculate");
+    const grammar = ctx.jsonSchemaToGrammarSync(JSON.stringify(SPECULATION_DECISION_SCHEMA));
     const key = `speculate-${++speculationSeq}`;
     yield* race([
       call(function* () {
         let agent: Agent | null = null;
         try {
-          agent = yield* pool.spawn({ content: prompt, systemPrompt: "", key, assignedAbility: SPECULATION, enableThinking: false });
+          agent = yield* pool.spawn({ content: prompt, systemPrompt: "", key, assignedAbility: SPECULATION, enableThinking: false, eagerGrammar: grammar, eagerGrammarOrder: "sampleFirst" });
           trace({ type: "meeting:speculate", requestId: request.id, trigger: request.trigger, agentId: agent.id, key });
           const final = yield* pool.waitFor(agent);
-          const text = (final.result ?? "").trim();
-          if (text === "" || /^SILENT\b/i.test(text)) {
-            trace({ type: "meeting:speculateDecision", requestId: request.id, agentId: agent.id, decision: "silent", text });
+          const raw = (final.result ?? "").trim();
+          let decision: { kind?: unknown; message?: unknown } | null = null;
+          try {
+            const parsed: unknown = JSON.parse(raw);
+            if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) decision = parsed as { kind?: unknown; message?: unknown };
+          } catch { /* malformed structured output is treated as silent */ }
+          const message = typeof decision?.message === "string" ? decision.message.trim() : "";
+          if (decision?.kind !== "respond" || message === "") {
+            trace({ type: "meeting:speculateDecision", requestId: request.id, agentId: agent.id, decision: "silent", text: raw });
             yield* pool.prune(agent);
             agent = null;
             return false;
           }
+          const text = message;
           try {
             const moved = yield* pool.fastForwardSpine(agent);
             trace({ type: "meeting:speculateDecision", requestId: request.id, agentId: agent.id, decision: "respond", text, moved });
