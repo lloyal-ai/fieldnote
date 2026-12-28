@@ -195,9 +195,10 @@ test("a screen frame group is admitted into the meeting and the call continues",
         { on: (ev) => ev.type === "meeting:turn" && ev.ended === "kept" },
       ],
     });
-    const admissions = run.trace.filter((ev) => ev.type === "perception:admission") as { requestId?: string; trigger?: { kind?: string }; observationIds?: string[] }[];
+    const admissions = run.trace.filter((ev) => ev.type === "perception:admission") as { kind?: string; requestId?: string; trigger?: { kind?: string }; observationIds?: string[] }[];
     assert.deepEqual(admissions.map((a) => a.trigger?.kind).sort(), ["change", "utterance"]);
-    assert.ok(admissions.every((a) => a.observationIds?.length === 1));
+    assert.ok(admissions.filter((a) => a.kind === "snapshot").every((a) => a.observationIds?.length === 1));
+    assert.ok(admissions.filter((a) => a.kind === "deferred").every((a) => a.trigger?.kind === "change"));
     const prewarms = run.trace.filter((ev) => ev.type === "meeting:prewarm") as { outcome?: string }[];
     assert.equal(prewarms.length, 0, "the utterance admission cleared the older queued change");
     assert.ok(prewarms.every((p) => p.outcome === "admitted"));

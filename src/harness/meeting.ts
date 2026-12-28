@@ -34,11 +34,11 @@
 import { call, createChannel, createQueue, createSignal, each, ensure, race, scoped, sleep, spawn, until, withResolvers } from "effection";
 import type { Channel, Operation, Subscription } from "effection";
 import type { Branch, Session } from "@lloyal-labs/sdk";
-import { Attachments, Ctx, Events, EvictionRefused, FastForwardRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
+import { Attachments, Ctx, Events, FastForwardRefused, SpineCommitRefused, NullTraceWriter, SpawnRefused, Store, Trace, TraceParent, agentPool, withSpine, writeTrace } from "@lloyal-labs/lloyal-agents";
 import type { TraceBody } from "@lloyal-labs/lloyal-agents";
 import type { Agent, Orchestrator, PoolContext, Tool } from "@lloyal-labs/lloyal-agents";
 import { liveVisualAttention } from "@lloyal-labs/live";
-import type { LiveAdmission, LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, PerceptionAdmission, VisualAttention } from "@lloyal-labs/live";
+import type { ChangeTrigger, LiveAdmission, LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, PerceptionSnapshot, VisualAttention, VisualEvidence } from "@lloyal-labs/live";
 import { ability, abilityToc, citedReport, participating, renderAgentPreamble, renderSpine, service, useWire } from "@lloyal-labs/rig";
 import { CreateTasks, ReadTasks, Tasks } from "@lloyal-labs/conversation-ability";
 import type { Ability, Handlers, OcrReading } from "@lloyal-labs/rig";
@@ -54,6 +54,30 @@ const MEETING = "meeting";
 /** The most OCR text one frame note carries; the detail image remains available to `look` for the rest. */
 const OCR_NOTE_MAX_CHARS = 600;
 const OCR_CHROME = /\bFile Edit View History Bookmarks Profiles Tab Window Help\b/;
+/** Bounded visual evidence for one change evaluation, by source. */
+const CHANGE_SLOTS_BY_SOURCE: Record<string, number> = { screen: 2 };
+const CHANGE_SLOTS = 6;
+const MAX_PENDING_TRIGGERS = 16;
+/** Structured decision contract for a change observation. */
+const SPECULATION_DECISION_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    kind: { type: "string", enum: ["silent", "respond"] },
+    message: { type: "string" },
+  },
+  required: ["kind", "message"],
+};
+
+interface PendingChange {
+  id: string;
+  source: string;
+  track: string;
+  triggers: ChangeTrigger[];
+  overflow: number;
+}
+
+const trackKey = (source: string, track: string): string => `${source}\u0000${track}`;
 
 /** The lines worth noting from one reading, changed against the last reading of that source, capped. */
 function ocrNoteText(reading: OcrReading, previous: readonly string[] | undefined): { text: string; lines: string[] } {
@@ -218,8 +242,8 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
   return {
     handlers: { *toggle_thinking() { yield* thinkingToggled.send(); } },
     join: function* join(stream, context) {
-      const { perception, admission } = context;
-      if (!perception || !admission) return stream.close("This harness did not offer live perception.");
+      const { perception, admission, evidence } = context;
+      if (!perception || !admission || !evidence) return stream.close("This harness did not offer live perception.");
       const facts = stream.facts;
       // A stream opened only to read an answer aloud never carries the reader's track, and is never a meeting.
       if (!(yield* joins(facts, READER))) return;
@@ -228,7 +252,7 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
       const parent = (yield* TraceParent.get()) ?? null;
       const log = (event: { type: `meeting:${string}` } & Record<string, unknown>): void =>
         writeTrace(writer, parent, { ...event, stream: stream.address } as TraceBody);
-      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts, admission, ocr));
+      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts, admission, evidence, ocr));
       // The stream going ends the meeting; the meeting going, to other work or a failure, ends the stream.
       yield* ensure(function* () {
         log({ type: "meeting:left", running: run.current });
@@ -244,7 +268,7 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
 function* meeting(
   stream: LiveStream, session: Session, run: Execution, trace: (event: { type: `meeting:${string}` } & Record<string, unknown>) => void,
   thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>, admission: LiveAdmission,
-  ocrCache?: OcrCache,
+  evidence: VisualEvidence, ocrCache?: OcrCache,
 ): Operation<void> {
   const ctx = yield* Ctx.expect();
   const store = yield* Store.expect();
@@ -508,7 +532,7 @@ function* meeting(
   // pieces, and each piece is not a turn of its own.
   const heardSince: Extract<LiveFact, { type: "heard" }>[] = [];
   const somethingHeard = createQueue<void, void>();
-  let pendingChange: PerceptionAdmission | null = null;
+  const pendingChanges = new Map<string, PendingChange>();
   let changeQueued = false;
   let speculationSeq = 0;
   const changeWake = createQueue<void, void>();
@@ -519,7 +543,15 @@ function* meeting(
   let speakingNow = false;
   yield* spawn(function* () {
     for (let next = yield* admission.requests.next(); !next.done; next = yield* admission.requests.next()) {
-      pendingChange = next.value;
+      const request = next.value;
+      if (request.kind !== "deferred") continue;
+      const trigger = request.trigger;
+      const key = trackKey(request.source, request.track);
+      const current = pendingChanges.get(key);
+      const triggers = current ? [...current.triggers, trigger] : [trigger];
+      let overflow = current?.overflow ?? 0;
+      while (triggers.length > MAX_PENDING_TRIGGERS) { triggers.shift(); overflow += 1; }
+      pendingChanges.set(key, { id: request.id, source: request.source, track: request.track, triggers, overflow });
       changeSignal.send();
       if (!changeQueued) { changeQueued = true; changeWake.add(); }
     }
@@ -576,15 +608,14 @@ function* meeting(
 
   const callTime = (ms: number): string => `${Math.floor(ms / 60000)}m${((ms % 60000) / 1000).toFixed(2)}s`;
 
-  /** One frame note for an utterance or change admission: capture time, selection time, and the age the model is
-   *  looking at. OCR text is awaited only for the latest detail. */
-  function* frameNote(request: PerceptionAdmission): Operation<{ note: string; alreadyLiveNote: string; notedLines?: readonly string[] }> {
-    const snapshot = request.snapshot;
+  /** One frame note for a resolved snapshot: capture time, selection time, and the age the model is looking at.
+   *  OCR text is awaited only for the latest detail. */
+  function* frameNote(snapshot: PerceptionSnapshot, triggerAtMs: number): Operation<{ note: string; alreadyLiveNote: string; notedLines?: readonly string[] }> {
     const details = snapshot.moments.flatMap((m) => m.detailIds);
     const latest = snapshot.observations.at(-1);
-    const capturedAtMs = latest ? Math.max(0, latest.endMs - openedAt) : Math.max(0, request.trigger.atMs - openedAt);
-    const selectedAtMs = Math.max(0, request.trigger.atMs - openedAt);
-    const ageMs = latest ? Math.max(0, request.trigger.atMs - latest.endMs) : 0;
+    const capturedAtMs = latest ? Math.max(0, latest.endMs - openedAt) : Math.max(0, triggerAtMs - openedAt);
+    const selectedAtMs = Math.max(0, triggerAtMs - openedAt);
+    const ageMs = latest ? Math.max(0, triggerAtMs - latest.endMs) : 0;
     let text = "";
     let notedLines: readonly string[] | undefined;
     const entry = latest ? ocrCache?.get(latest.detail.digest) : undefined;
@@ -652,17 +683,20 @@ function* meeting(
           ...(heard ? { utteranceId: heard.id } : {}),
           ...(words ? { text: words } : {}),
         });
-        if (request) {
+        if (request?.snapshot) {
           const snapshot = request.snapshot;
-          const { note, alreadyLiveNote, notedLines } = yield* frameNote(request);
+          const { note, alreadyLiveNote, notedLines } = yield* frameNote(snapshot, request.trigger.atMs);
           if (visual) {
             const visualAdmission = yield* visual.admitSnapshot(snapshot, note, { alreadyLiveNote });
             if (visualAdmission.kind === "admitted" && !visualAdmission.alreadyLive && notedLines) ocrLines.set(snapshot.source, notedLines);
-            if (visualAdmission.kind === "admitted" && pendingChange
-                && pendingChange.track === request.track
-                && pendingChange.trigger.kind === "change"
-                && pendingChange.trigger.atMs <= request.trigger.atMs) {
-              pendingChange = null;
+            if (visualAdmission.kind === "admitted") {
+              const key = trackKey(request.source, request.track);
+              const pending = pendingChanges.get(key);
+              if (pending) {
+                const kept = pending.triggers.filter((trigger) => trigger.kind === "change" && trigger.atMs > request.trigger.atMs);
+                if (kept.length === 0) pendingChanges.delete(key);
+                else pendingChanges.set(key, { ...pending, triggers: kept });
+              }
             }
             trace({
               type: "meeting:visual",
@@ -816,7 +850,7 @@ function* meeting(
       }
     }
     try { yield* pool.evictOldMedia(6); }
-    catch (error) { if (!(error instanceof EvictionRefused)) throw error; }
+    catch (error) { if (!(error instanceof SpineCommitRefused)) throw error; }
     owed = owesEnding(owed, { kept: outcome.kept === "fast-forward", cut: bargedAt !== null && kept > 0 });
     replies.delete(agent.id);
     askedIn.delete(agent.id);
@@ -845,16 +879,38 @@ function* meeting(
     if (!stopped) found.push({ task: wordsOf(task), findings: findings || "Nothing came of it.", movedOn: readerTurns > task.askedAt });
   }
 
-  /** A change admission pre-warms the spine without spawning a turn or speaking. */
-  function* prewarm(pool: PoolContext, request: PerceptionAdmission): Operation<boolean> {
+  /** A change admission pre-warms the spine with resolved visual evidence, without spawning a turn or speaking. */
+  function* prewarm(pool: PoolContext, pending: PendingChange): Operation<boolean> {
     const attention = visual;
     if (!attention || readerEnded || speakingNow || heardSince.length > 0) return false;
-    const snapshot = request.snapshot;
+    const trigger = pending.triggers.at(-1);
+    if (!trigger) return false;
+    const resolved = evidence.resolveChange({
+      source: pending.source,
+      track: pending.track,
+      triggers: pending.triggers,
+      slots: CHANGE_SLOTS_BY_SOURCE[pending.source] ?? CHANGE_SLOTS,
+    });
+    if (resolved.kind === "empty") {
+      trace({
+        type: "meeting:prewarm",
+        requestId: pending.id,
+        trigger,
+        triggers: pending.triggers,
+        selection: resolved.selection,
+        ...(resolved.through ? { through: resolved.through } : {}),
+        overflow: pending.overflow,
+        outcome: "empty",
+        note: "",
+      });
+      return false;
+    }
+    const snapshot = resolved.snapshot;
     const began = Date.now();
     const admitted = yield* race([
       call(function* () {
         const noteStarted = Date.now();
-        const { note, alreadyLiveNote, notedLines } = yield* frameNote(request);
+        const { note, alreadyLiveNote, notedLines } = yield* frameNote(snapshot, trigger.atMs);
         const noteMs = Date.now() - noteStarted;
         const admitStarted = Date.now();
         const visualAdmission = yield* attention.admitSnapshot(snapshot, note, { alreadyLiveNote });
@@ -862,12 +918,16 @@ function* meeting(
         if (visualAdmission.kind === "admitted" && !visualAdmission.alreadyLive && notedLines) ocrLines.set(snapshot.source, notedLines);
         if (visualAdmission.kind === "admitted") {
           try { yield* pool.evictOldMedia(6); }
-          catch (error) { if (!(error instanceof EvictionRefused)) throw error; }
+          catch (error) { if (!(error instanceof SpineCommitRefused)) throw error; }
         }
         trace({
           type: "meeting:prewarm",
-          requestId: request.id,
-          trigger: request.trigger,
+          requestId: pending.id,
+          trigger,
+          triggers: pending.triggers,
+          selection: resolved.selection,
+          through: resolved.through,
+          overflow: pending.overflow,
           outcome: visualAdmission.kind,
           ...(visualAdmission.kind === "admitted"
             ? { alreadyLive: visualAdmission.alreadyLive, moved: visualAdmission.moved }
@@ -877,7 +937,7 @@ function* meeting(
           noteMs,
           admitMs,
         });
-        return true;
+        return visualAdmission.kind === "admitted";
       }),
       call(function* () {
         return yield* scoped(function* () {
@@ -909,32 +969,46 @@ function* meeting(
   }
 
   /** Fork a speculative continuation after a change observation is admitted; keep only a real response. */
-  function* speculate(pool: PoolContext, request: PerceptionAdmission): Operation<void> {
+  function* speculate(pool: PoolContext, pending: PendingChange): Operation<void> {
     if (!visual || readerEnded || speakingNow || heardSince.length > 0) return;
+    const trigger = pending.triggers.at(-1);
+    if (!trigger) return;
+    const basePosition = pool.spine.position;
+    const baseRevision = pool.spine.revision;
     const prompt = render("meeting.speculate");
+    const grammar = ctx.jsonSchemaToGrammarSync(JSON.stringify(SPECULATION_DECISION_SCHEMA));
     const key = `speculate-${++speculationSeq}`;
     yield* race([
       call(function* () {
         let agent: Agent | null = null;
         try {
-          agent = yield* pool.spawn({ content: prompt, systemPrompt: "", key, assignedAbility: SPECULATION, enableThinking: false });
-          trace({ type: "meeting:speculate", requestId: request.id, trigger: request.trigger, agentId: agent.id, key });
+          agent = yield* pool.spawn({ content: prompt, systemPrompt: "", key, assignedAbility: SPECULATION, enableThinking: false, eagerGrammar: { grammar, order: "sampleFirst" } });
+          const agentId = agent.id;
+          trace({ type: "meeting:speculate", requestId: pending.id, trigger, triggers: pending.triggers, agentId, key, baseRevision, basePosition });
           const final = yield* pool.waitFor(agent);
-          const text = (final.result ?? "").trim();
-          if (text === "" || /^SILENT\b/i.test(text)) {
-            trace({ type: "meeting:speculateDecision", requestId: request.id, agentId: agent.id, decision: "silent", text });
+          const raw = (final.result ?? "").trim();
+          let decision: { kind?: unknown; message?: unknown } | null = null;
+          try {
+            const parsed: unknown = JSON.parse(raw);
+            if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) decision = parsed as { kind?: unknown; message?: unknown };
+          } catch { /* malformed structured output is treated as silent */ }
+          const message = typeof decision?.message === "string" ? decision.message.trim() : "";
+          if (decision?.kind !== "respond" || message === "") {
+            trace({ type: "meeting:speculateDecision", requestId: pending.id, agentId, decision: "silent", text: raw });
             yield* pool.prune(agent);
             agent = null;
             return false;
           }
+          const text = message;
           try {
-            const moved = yield* pool.fastForwardSpine(agent);
-            trace({ type: "meeting:speculateDecision", requestId: request.id, agentId: agent.id, decision: "respond", text, moved });
+            yield* pool.prune(agent);
             agent = null;
+            const moved = yield* pool.appendAssistantTurnToSpine(text, { expected: { position: basePosition, revision: baseRevision } });
+            trace({ type: "meeting:speculateDecision", requestId: pending.id, agentId, decision: "respond", text, moved });
             yield* stream.speak(text);
             return true;
           } catch (error) {
-            trace({ type: "meeting:speculateDecision", requestId: request.id, agentId: agent?.id, decision: "stale", text });
+            trace({ type: "meeting:speculateDecision", requestId: pending.id, agentId, decision: "stale", text });
             if (agent) { try { yield* pool.prune(agent); } catch { /* stale branch */ } agent = null; }
             return false;
           }
@@ -973,7 +1047,7 @@ function* meeting(
   const orchestrate: Orchestrator = function* (pool) {
     inPool = pool;
     trace({ type: "meeting:poolOpened", ms: Date.now() - openedAt });
-    visual = yield* liveVisualAttention({ pool, store: attachmentsStore });
+    visual = yield* liveVisualAttention({ pool, store: attachmentsStore, evidence });
     // The agent picks up by greeting the person: a turn of the app's own, before anything is heard.
     yield* turn(pool, null, render("meeting.greeting"), 0);
     for (let n = 1; ; n++) {
@@ -981,11 +1055,11 @@ function* meeting(
       // comes first: its wake, or one of the sub-agents at work stopping for good. A sub-agent that stopped while
       // a turn was being spoken is found here at once: waiting on one that is over answers immediately.
       while (heardSince.length === 0 && found.length === 0) {
-        if (pendingChange) {
-          const request = pendingChange;
-          pendingChange = null;
-          trace({ type: "meeting:woke", by: "change", requestId: request.id });
-          if (yield* prewarm(pool, request)) yield* speculate(pool, request);
+        if (pendingChanges.size > 0) {
+          const [key, pending] = pendingChanges.entries().next().value!;
+          pendingChanges.delete(key);
+          trace({ type: "meeting:woke", by: "change", requestId: pending.id });
+          if (yield* prewarm(pool, pending)) yield* speculate(pool, pending);
           continue;
         }
         trace({ type: "meeting:waiting", for: "reader", tasks: [...delegated.keys()] });

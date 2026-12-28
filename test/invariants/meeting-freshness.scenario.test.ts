@@ -45,16 +45,21 @@ const voice: Speech = {
   }),
 };
 
-test("a change request queued during the establishing turn does not evaluate an older observation when a newer one exists", async () => {
+test("a queued change resolves eligible trigger evidence and the freshest observation across a text-only turn", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "meeting-freshness-"));
   const store = new FileAttachmentStore(dir);
-  const oldRoot = store.putAttachment({ representations: [store.putBlob(png(), "image/png")] });
-  const newRoot = store.putAttachment({ representations: [store.putBlob(png("frame-01.png"), "image/png")] });
+  const initialRoot = store.putAttachment({ representations: [store.putBlob(png(), "image/png")] });
+  const oldRoot = store.putAttachment({ representations: [store.putBlob(png("frame-01.png"), "image/png")] });
+  const newRoot = store.putAttachment({ representations: [store.putBlob(png("frame-02.png"), "image/png")] });
   let handOver: ((stream: string, channel: EngineChannel) => void) | undefined;
   const shell: LiveChannels = { onChannel(listener) { handOver = listener; return () => { handOver = undefined; }; } };
   const view = viewEnd();
   let halt!: () => Promise<void>;
+  let greetingListening = false;
   let instructionTurnEnded = false;
+  let markInitialPrefilled!: () => void;
+  const initialPrefilled = new Promise<void>((resolve) => { markInitialPrefilled = resolve; });
+  let prefillCount = 0;
   try {
     const runPromise = runHarness({
       attachmentStore: store,
@@ -66,8 +71,17 @@ test("a change request queued during the establishing turn does not evaluate an 
       utterances: [
         { kind: "text", text: "Hello, how can I help you today?", inWords: true },
         { kind: "text", text: "Got it. I'll watch.", inWords: true },
-        { kind: "text", text: "SILENT" },
+        { kind: "text", text: '{"kind":"silent","message":""}' },
       ],
+      instrument: (ctx) => {
+        const original = ctx._storePrefillMultimodal.bind(ctx);
+        ctx._storePrefillMultimodal = async (...args) => {
+          const result = await original(...args);
+          prefillCount += 1;
+          if (prefillCount === 1) markInitialPrefilled();
+          return result;
+        };
+      },
       script: [
         { send: { type: "live:open", requestId: "call-1" } },
         {
@@ -76,23 +90,24 @@ test("a change request queued during the establishing turn does not evaluate an 
             handOver?.(ev.stream, view.channel);
             view.say({ type: "track", track: "user", participant: "user", sampleRate: 16_000 });
             view.say({ type: "track", track: "camera", participant: "user", sampleRate: 1000, kind: "video", source: "camera" });
+            view.say({ type: "frames", track: "camera", roots: [initialRoot, initialRoot], times: [1000, 2000], detail: initialRoot, changedPixels: 100 });
             return true;
           },
         },
         {
           on: (ev) => {
             if (ev.type !== "meeting:participant" || ev.participant !== "agent" || ev.doing !== "listening") return false;
-            view.say({ type: "write", track: "user", text: "Watch the camera." });
+            greetingListening = true;
             return true;
           },
         },
         {
           on: (ev) => {
             if (ev.type !== "meeting:participant" || ev.participant !== "agent" || ev.doing !== "thinking") return false;
-            // Older observation triggers the change request while the instruction turn is still active.
-            view.say({ type: "frames", track: "camera", roots: [oldRoot, oldRoot], times: [1000, 2000], detail: oldRoot, changedPixels: 100 });
-            // Newer observation is in the hot window but suppressed by the 2s cooldown, so it does not replace the pending request.
-            view.say({ type: "frames", track: "camera", roots: [newRoot, newRoot], times: [2500, 3500], detail: newRoot, changedPixels: 200 });
+            // Trigger evidence after the visual cursor, while the text-only instruction turn is still active.
+            view.say({ type: "frames", track: "camera", roots: [oldRoot, oldRoot], times: [3000, 4000], detail: oldRoot, changedPixels: 100 });
+            // Newer observation is in the hot window but suppressed by the 2s cooldown, so it does not replace the pending trigger.
+            view.say({ type: "frames", track: "camera", roots: [newRoot, newRoot], times: [4500, 5500], detail: newRoot, changedPixels: 200 });
             return true;
           },
         },
@@ -107,6 +122,17 @@ test("a change request queued during the establishing turn does not evaluate an 
       ],
       controls: (c) => { halt = c.halt; },
     });
+    await initialPrefilled;
+    await new Promise<void>((resolve, reject) => {
+      const started = Date.now();
+      const timer = setInterval(() => {
+        if (greetingListening) { clearInterval(timer); resolve(); }
+        else if (Date.now() - started > 4_000) { clearInterval(timer); reject(new Error("greeting did not finish")); }
+      }, 10);
+    });
+    // The initial prewarm established the visual cursor. A text-only instruction turn must not move it.
+    view.say({ type: "audio", track: "user", startSample: 0, pcm: new Float32Array(32_000) });
+    view.say({ type: "write", track: "user", text: "Watch the camera." });
     await new Promise<void>((resolve, reject) => {
       const started = Date.now();
       const timer = setInterval(() => {
@@ -119,14 +145,20 @@ test("a change request queued during the establishing turn does not evaluate an 
     const run = await runPromise;
     const admissions = run.trace.filter((ev) => ev.type === "perception:admission") as { trigger?: { kind?: string; observationId?: string } }[];
     const suppressed = run.trace.filter((ev) => ev.type === "perception:admissionSuppressed") as { decision?: { reason?: string } }[];
-    assert.equal(admissions.length, 1, "one change request is queued while the establishing turn is active");
-    assert.equal(admissions[0]?.trigger?.kind, "change");
-    assert.ok(suppressed.some((ev) => ev.decision?.reason === "cooldown"), "the newer observation is in the hot window but suppressed by cooldown");
+    const prewarms = run.trace.filter((ev) => ev.type === "meeting:prewarm") as { requestId?: string; outcome?: string; selection?: { included?: string[]; excludedByCursor?: string[] }; through?: { endMs?: number; sequence?: number } }[];
+    assert.ok(prewarms.length >= 1 && prewarms[0]?.outcome === "admitted", "the initial visual admission establishes the cursor");
+    assert.ok(admissions.some((ev) => ev.trigger?.kind === "change" && ev.trigger.observationId === "obs-2"), "the later observation queues a change trigger during the turn");
+    assert.ok(suppressed.some((ev) => ev.decision?.reason === "cooldown"), "the newest observation is in the hot window but suppressed by cooldown");
     const closed = run.trace.filter((ev) => ev.type === "spine:closedTurn") as { media?: { key?: string }[] }[];
     const keys = closed.flatMap((ev) => (ev.media ?? []).map((m) => JSON.parse(String(m.key)) as unknown[]));
     const roots = keys.flatMap((key) => key[4] as string[]);
-    assert.ok(roots.includes(newRoot.digest), `the freshest observation was admitted: ${JSON.stringify({ roots, newRoot: newRoot.digest, oldRoot: oldRoot.digest })}`);
-    assert.equal(roots.includes(oldRoot.digest), false, `the older queued observation was not admitted: ${JSON.stringify({ roots, newRoot: newRoot.digest, oldRoot: oldRoot.digest })}`);
+    assert.ok(roots.includes(oldRoot.digest), `the eligible trigger observation is admitted: ${JSON.stringify({ roots, initialRoot: initialRoot.digest, oldRoot: oldRoot.digest, newRoot: newRoot.digest })}`);
+    assert.ok(roots.includes(newRoot.digest), `the freshest observation is admitted: ${JSON.stringify({ roots, initialRoot: initialRoot.digest, oldRoot: oldRoot.digest, newRoot: newRoot.digest })}`);
+    const prewarm = prewarms.at(-1);
+    assert.deepEqual(prewarm?.selection?.included, ["obs-2", "obs-3"], "the resolved snapshot contains trigger evidence then latest state chronologically");
+    assert.deepEqual(prewarm?.selection?.excludedByCursor, [], "no eligible trigger evidence was excluded");
+    assert.equal(prewarm?.through?.sequence, 3, "through freezes the latest observation watermark");
+
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
