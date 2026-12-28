@@ -136,12 +136,8 @@ export function* harness(ctx: SessionContext, events: EventBus<WorkflowEvent>, c
   const live = yield* useLiveCommands({
     wire, ...words, join: calls.join, ocrDetail: true,
     perception: {
-      maxObservations: 128, maxTranscripts: 64, slots: 6, lookbackMs: 2_000,
-      admissionPolicy: {
-        kind: "change", cooldownMs: 2_000,
-        explicit: { lookbackMs: 2_000, slots: 6 },
-        explicitBySource: { screen: { lookbackMs: 2_000, slots: 2 } },
-      },
+      maxObservations: 128, maxTranscripts: 64,
+      triggerPolicy: { cooldownMs: 2_000 },
       onObservation: (observation) => {
         if (!ocr || observation.source !== "screen") return;
         const job = ocrCache.reserve(observation.detail.digest);
