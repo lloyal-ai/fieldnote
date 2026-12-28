@@ -41,6 +41,7 @@ const INPUTS: Record<string, Record<string, unknown>> = {
   "meeting.nudge-read-once": {},   // the agent that talks reads where work stands once a turn
   "meeting.cut": {},   // what a reply the person talked over ends with, written by the turn after it
   "meeting.frame": { source: "screen", capturedAt: "0m03.20s", selectedAt: "0m04.00s", age: "0.80s", detail: "e8befb123f1b", reused: false, text: "Question 1" },   // a captured frame noted for a turn
+  "meeting.speculate": {},   // a change observation asks for a speculative continuation
   "inquiry.system": { preamble: "the source's preamble", takesSources: true, writesTheAnswer: false, tool: "report" },
   "plan": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [{ name: "web", useWhen: "for the web", toc: null }], coverage: null },
   "plan-flat": { query: "Q?", count: 3, date: "2026-01-01", routingKey: "ability", sources: [], coverage: null },
