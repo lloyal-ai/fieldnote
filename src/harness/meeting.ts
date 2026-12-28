@@ -946,9 +946,11 @@ function* meeting(
           }
           const text = message;
           try {
-            const moved = yield* pool.fastForwardSpine(agent);
-            trace({ type: "meeting:speculateDecision", requestId: request.id, agentId: agent.id, decision: "respond", text, moved });
+            const agentId = agent.id;
+            yield* pool.prune(agent);
             agent = null;
+            const moved = yield* pool.appendAssistantTurnToSpine(text);
+            trace({ type: "meeting:speculateDecision", requestId: request.id, agentId, decision: "respond", text, moved });
             yield* stream.speak(text);
             return true;
           } catch (error) {
