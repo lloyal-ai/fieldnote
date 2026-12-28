@@ -37,6 +37,8 @@ declare module '@lloyal-labs/lloyal-agents' {
     'meeting:waiting': { stream: string; for: 'reader'; tasks: number[] };
     'meeting:woke': { stream: string; by: 'heard' | 'found' | 'over' | 'change'; task?: number; requestId?: string };
     'meeting:prewarm': { stream: string; requestId: string; trigger: unknown; outcome: 'admitted' | 'refused' | 'empty'; alreadyLive?: boolean; moved?: number; note: string; ms?: number; noteMs?: number; admitMs?: number };
+    'meeting:speculate': { stream: string; requestId: string; trigger: unknown; agentId: number; key: string };
+    'meeting:speculateDecision': { stream: string; requestId: string; agentId?: number; decision: 'silent' | 'respond' | 'stale'; text?: string; moved?: number };
     'meeting:task': { stream: string; task?: number; step: 'delegated' | 'notDelegated' | 'noRoom' | 'updated' | 'handingIn' | 'cancelled' | 'worked'; words?: string; agentId?: number; source?: string | null; sequences?: number; error?: string; change?: string; ms?: number; cancelled?: boolean; failed?: string | null; toolCalls?: number; findings?: string };
     'meeting:policyFailed': { stream: string; agentId: number; error: string };
     'meeting:closed': { stream: string; agents: number; failure: string | null; totalTokens: number };
