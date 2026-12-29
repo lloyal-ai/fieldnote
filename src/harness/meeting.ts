@@ -534,7 +534,12 @@ function* meeting(
   // is coalesced here until the lane admits it.
   let pendingObservation: FrameObservation | null = null;
   let cortexAdmittedMs = -Infinity;
+  let cortexBlocked = false;
   const cortexWake = createQueue<void, void>();
+  const wakeCortex = (): void => {
+    cortexBlocked = false;
+    cortexWake.add();
+  };
   const cortexWaiters: { atMs: number; resolve: () => void }[] = [];
   const markCortex = (endMs: number): void => {
     if (endMs > cortexAdmittedMs) cortexAdmittedMs = endMs;
@@ -592,7 +597,7 @@ function* meeting(
         const observation = perception.current(source, fact.track);
         if (observation) {
           pendingObservation = observation;
-          cortexWake.add();
+          if (!cortexBlocked) cortexWake.add();
         }
       }
       else if (fact.type === "played" && fact.track === VOICE) {
@@ -900,7 +905,7 @@ function* meeting(
     const recent = perception.recentObservations().filter((o) => o.source === request.source && o.track === request.track && o.endMs <= trigger.atMs).at(-1);
     if (recent && recent.endMs > cortexAdmittedMs && (!pendingObservation || recent.endMs > pendingObservation.endMs)) {
       pendingObservation = recent;
-      cortexWake.add();
+      wakeCortex();
     }
     const admitted = yield* race([
       scoped(function* () {
@@ -1012,16 +1017,17 @@ function* meeting(
     visual = yield* liveVisualAttention({ pool, store: attachmentsStore });
     // The agent picks up by greeting the person: a turn of the app's own, before anything is heard.
     yield* turn(pool, null, render("meeting.greeting"), 0);
-    cortexWake.add();
+    wakeCortex();
     const attention = visual;
     const initialObservation = perception.recentObservations().at(-1);
     if (initialObservation && (!pendingObservation || initialObservation.endMs > pendingObservation.endMs)) {
       pendingObservation = initialObservation;
-      cortexWake.add();
+      wakeCortex();
     }
     yield* spawn(function* () {
       for (;;) {
         yield* cortexWake.next();
+        if (cortexBlocked) continue;
         while (pendingObservation) {
           const observation = pendingObservation;
           pendingObservation = null;
@@ -1059,9 +1065,11 @@ function* meeting(
             markCortex(observation.endMs);
           } else if (visualAdmission.kind === "refused") {
             // The pool refuses a deferred spine mutation when nothing can make progress (for example while a
-            // conversation clause waits to be spoken). Keep this observation pending and retry at the next safe wake.
+            // conversation clause waits to be spoken). Keep the newest observation pending and wait for the
+            // orchestrator's next safe wake before retrying; frame wakes alone must not retry during a hold.
             const current = pendingObservation as FrameObservation | null;
             if (!current || observation.endMs >= current.endMs) pendingObservation = observation;
+            cortexBlocked = true;
             break;
           } else {
             markCortex(observation.endMs);
@@ -1079,7 +1087,7 @@ function* meeting(
           pendingChange = null;
           trace({ type: "meeting:woke", by: "change", requestId: request.id });
           if (yield* prewarm(pool, request)) yield* speculate(pool, request);
-          cortexWake.add();
+          wakeCortex();
           continue;
         }
         trace({ type: "meeting:waiting", for: "reader", tasks: [...delegated.keys()] });
@@ -1121,14 +1129,14 @@ function* meeting(
           ? { startSample: Math.min(...pieces.map((piece) => piece.startSample)), endSample: Math.max(...pieces.map((piece) => piece.endSample)) }
           : undefined;
         const dropped = yield* turn(pool, last, running.length > 0 ? render("meeting.turn", { running, said }) : said, n, words, span);
-        cortexWake.add();
+        wakeCortex();
         carried = dropped ? said : "";
       } else {
         // Nobody is talking and something has come back: the agent says what came of it. Talked over before any of
         // it was due to sound, it waits its turn again.
         const done = found.shift()!;
         const dropped = yield* turn(pool, null, render("meeting.found", done), n);
-        cortexWake.add();
+        wakeCortex();
         if (dropped) found.unshift(done);
       }
     }
