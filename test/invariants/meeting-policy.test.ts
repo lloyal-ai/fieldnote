@@ -59,6 +59,14 @@ test("a sub-agent that is dropped is asked for what it found, even with nothing 
   assert.equal(p.onRecovery(VOICE, pressure()).type, "skip");
 });
 
+test("foreground visual admission has a policy-owned reserve inside the context budget", () => {
+  const p = policy();
+  assert.equal(p.pressureThresholds?.foregroundReserve, BUDGETS.meeting.context.foregroundReserve);
+  assert.equal(BUDGETS.meeting.context.foregroundReserve > 0, true);
+  assert.equal(p.shouldExit(VOICE, pressure()), false);
+  assert.equal(policy().shouldExit(subAgent(5), pressure()), false);
+});
+
 test("each agent may call only what is its own, and the agent that talks hands work over whatever the budget says", () => {
   const p = policy();
   assert.match(JSON.stringify(p.onProduced(VOICE, said(null, "web_search"), pressure(), config)), /nudge.*cannot call web_search.*call create_task/);
