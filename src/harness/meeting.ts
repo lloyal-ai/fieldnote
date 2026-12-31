@@ -544,6 +544,8 @@ function* meeting(
         speakingNow = false;
         somethingHeard.add();
         speechSignal.send();
+        // Typed words arrive as heard without a hearing; they still cut a reply in progress.
+        if (bargeIn) { lastBargeHearing = fact.id; bargeIn(Date.now()); }
       } else if (fact.type === "hearing" && fact.text.trim()) {
         speakingNow = true;
         speechSignal.send();
@@ -822,79 +824,108 @@ function* meeting(
     if (!stopped) found.push({ task: wordsOf(task), findings: findings || "Nothing came of it.", movedOn: readerTurns > task.askedAt });
   }
 
-  /** Fork a speculative continuation after a committed visual observation; keep only a real response. */
+  /** Fork a speculative continuation after a committed visual observation; keep only a real response.
+   *  The speculation branch stays alive, holding the spine, until delivery settles; a newer visual trigger
+   *  coalesces behind it, and only user speech can barge in before the response begins to sound. */
   function* speculate(pool: PoolContext, event: VisualCortexEvent): Operation<void> {
     const observation = event.observation;
     if (!cortex || readerEnded || speakingNow || heardSince.length > 0 || stream.trackEnds.ended(observation.track)) return;
     const requestId = observation.id;
+    const seq = ++speculationSeq;
+    const correlationId = `speculate-${seq}`;
     const prompt = render("meeting.speculate");
     const grammar = ctx.jsonSchemaToGrammarSync(JSON.stringify(SPECULATION_DECISION_SCHEMA));
-    const key = `speculate-${++speculationSeq}`;
-    yield* race([
-      scoped(function* () {
-        let agent: Agent | null = null;
-        yield* ensure(function* () {
-          if (!agent) return;
-          const owned = agent;
-          agent = null;
-          try { yield* pool.prune(owned); } catch { /* already gone */ }
-        });
-        agent = yield* pool.spawn({ content: prompt, systemPrompt: "", key, assignedAbility: SPECULATION, enableThinking: false, eagerGrammar: grammar, eagerGrammarOrder: "sampleFirst" });
-        const agentId = agent.id;
-        trace({ type: "meeting:speculate", requestId, observationId: observation.id, source: observation.source, track: observation.track, atMs: observation.endMs, agentId, key });
-        const final = yield* pool.waitFor(agent);
-        const raw = (final.result ?? "").trim();
-        let decision: { kind?: unknown; message?: unknown } | null = null;
-        try {
-          const parsed: unknown = JSON.parse(raw);
-          if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) decision = parsed as { kind?: unknown; message?: unknown };
-        } catch { /* malformed structured output is treated as silent */ }
-        const message = typeof decision?.message === "string" ? decision.message.trim() : "";
-        if (decision?.kind !== "respond" || message === "") {
-          trace({ type: "meeting:speculateDecision", requestId, agentId, decision: "silent", text: raw });
-          const owned = agent;
-          try { yield* pool.prune(owned); } catch { /* already gone */ }
-          agent = null;
-          return false;
-        }
-        const text = message;
-        const owned = agent;
-        if (pool.spine.revision !== owned.forkRevision || pool.spine.position !== owned.forkHead) {
-          trace({ type: "meeting:speculateDecision", requestId, agentId, decision: "superseded", text });
-          try { yield* pool.prune(owned); } catch { /* already gone */ }
-          agent = null;
-          return false;
-        }
-        let moved: number;
-        try {
-          // Commit while the fork still holds the spine, so no visual mutation can land between the
-          // decision and its assistant turn.
-          moved = yield* pool.appendAssistantTurnToSpine(text);
-        } catch (error) {
-          trace({ type: "meeting:speculateDecision", requestId, agentId, decision: "stale", text });
-          return false;
-        }
-        try { yield* pool.prune(owned); } catch { /* already gone */ }
-        agent = null;
-        trace({ type: "meeting:speculateDecision", requestId, agentId, decision: "respond", text, moved });
-        yield* stream.speak(text);
-        return true;
-      }),
-      scoped(function* () {
-        const speech = yield* speechSignal;
-        yield* speech.next();
-        return false;
-      }),
-      scoped(function* () {
-        const readerEnd = yield* readerEndSignal;
-        yield* readerEnd.next();
-        return false;
-      }),
-      ...([...delegated].map(([, task]) => scoped(function* () {
-        yield* pool.waitFor(task.agent);
-        return false;
-      }))),
+    const key = `speculate-${seq}`;
+    let agent: Agent | null = null;
+    yield* ensure(() => { bargeIn = null; });
+    const prune = function* (): Operation<void> {
+      if (!agent) return;
+      const owned = agent;
+      agent = null;
+      try { yield* pool.prune(owned); } catch { /* already gone */ }
+    };
+    agent = yield* pool.spawn({ content: prompt, systemPrompt: "", key, assignedAbility: SPECULATION, enableThinking: false, eagerGrammar: grammar, eagerGrammarOrder: "sampleFirst" });
+    const owned = agent;
+    const agentId = owned.id;
+    trace({ type: "meeting:speculate", requestId, correlationId, observationId: observation.id, source: observation.source, track: observation.track, atMs: observation.endMs, agentId, key });
+
+    // Before the decision, user speech or the reader ending can still supersede the candidate.
+    const final = yield* race([
+      scoped(function* () { return yield* pool.waitFor(owned); }),
+      scoped(function* () { const speech = yield* speechSignal; yield* speech.next(); return null; }),
+      scoped(function* () { const readerEnd = yield* readerEndSignal; yield* readerEnd.next(); return null; }),
     ]);
+    if (!final) { yield* prune(); return; }
+    const raw = (final.result ?? "").trim();
+    let decision: { kind?: unknown; message?: unknown } | null = null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) decision = parsed as { kind?: unknown; message?: unknown };
+    } catch { /* malformed structured output is treated as silent */ }
+    const message = typeof decision?.message === "string" ? decision.message.trim() : "";
+    if (decision?.kind !== "respond" || message === "") {
+      trace({ type: "meeting:speculateDecision", requestId, correlationId, agentId, decision: "silent", text: raw });
+      yield* prune();
+      return;
+    }
+    const text = message;
+    if (pool.spine.revision !== owned.forkRevision || pool.spine.position !== owned.forkHead) {
+      trace({ type: "meeting:speculateDecision", requestId, correlationId, agentId, decision: "superseded", text });
+      yield* prune();
+      return;
+    }
+    if (heardSince.length > 0 || speakingNow) {
+      trace({ type: "meeting:speculateDecision", requestId, correlationId, agentId, decision: "superseded", text });
+      yield* prune();
+      return;
+    }
+
+    // Delivery is the interaction transaction. A barge before the response begins to sound drops it; once it is
+    // due to sound, its assistant turn commits outside the barge race, and a later barge cuts only the speech.
+    const barged = withResolvers<number>();
+    bargeIn = barged.resolve;
+    let committed = false;
+    let moved = 0;
+    let cut = false;
+    const outcome = yield* scoped(function* () {
+      const speaking = yield* spawn(() => stream.speak(text, { correlationId }));
+      const first = yield* race([
+        speaking,
+        scoped(function* () { yield* sleep(VOICE_FIRST_SOUND_MS); return { kind: "due" as const }; }),
+        scoped(function* () { yield* barged.operation; return { kind: "barged" as const }; }),
+      ]);
+      if ("kind" in first && first.kind === "barged") {
+        yield* speaking.halt();
+        yield* stream.hush();
+        cut = true;
+        return "barged" as const;
+      }
+      try {
+        moved = yield* pool.appendAssistantTurnToSpine(text, { correlationId });
+        committed = true;
+      } catch {
+        yield* speaking.halt();
+        yield* stream.hush();
+        return "stale" as const;
+      }
+      trace({ type: "meeting:speculateDecision", requestId, correlationId, agentId, decision: "respond", text, moved });
+      if (!("kind" in first)) return "spoken" as const;
+      const after = yield* race([
+        scoped(function* () { return { kind: "spoken" as const, spoken: yield* speaking }; }),
+        scoped(function* () { yield* barged.operation; return { kind: "barged" as const }; }),
+      ]);
+      if (after.kind === "barged") {
+        yield* speaking.halt();
+        yield* stream.hush();
+        cut = true;
+        return "barged" as const;
+      }
+      return "spoken" as const;
+    });
+    bargeIn = null;
+    if (committed) owed = owesEnding(owed, { kept: true, cut });
+    else trace({ type: "meeting:speculateDecision", requestId, correlationId, agentId, decision: outcome === "barged" ? "superseded" : "stale", text });
+    yield* prune();
   }
 
   const orchestrate: Orchestrator = function* (pool) {
