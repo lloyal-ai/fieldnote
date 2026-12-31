@@ -263,6 +263,14 @@ test("a proactive response commits and speaks while a visual observation is refu
     const run = await runPromise;
     const trace = run.trace as unknown as Trace;
     expectInvariants(trace);
+    const modelInputs = trace.filter((e) => e.type === "model:input") as { input?: { digest?: string } }[];
+    assert.ok(modelInputs.length > 0, "model calls recorded model:input manifests");
+    assert.ok(modelInputs.every((e) => typeof e.input?.digest === "string"), "each model:input manifest is content-addressed");
+    const cortexStates = trace.filter((e) => e.type === "cortex:state") as { action?: string; state?: { pending?: unknown[]; admittedThrough?: unknown; committed?: unknown; keep?: number; liveMedia?: unknown[] } }[];
+    assert.ok(cortexStates.some((e) => e.action === "observation"), "cortex observations are recorded");
+    assert.ok(cortexStates.some((e) => e.action === "admission"), "cortex admissions are recorded");
+    assert.ok(cortexStates.some((e) => e.action === "eviction"), "cortex evictions are recorded");
+    assert.ok(cortexStates.every((e) => Array.isArray(e.state?.pending) && e.state?.admittedThrough !== undefined && e.state?.committed !== undefined && typeof e.state?.keep === "number" && Array.isArray(e.state?.liveMedia)), "every cortex decision carries full state");
     assert.ok(trace.some((e) => e.type === "meeting:cortex" && e.outcome === "refused"), "the held-spine observation was refused rather than queued");
     assert.ok(trace.some((e) => e.type === "meeting:speculateDecision" && e.decision === "respond"), "a current change produced a proactive response");
   } finally {

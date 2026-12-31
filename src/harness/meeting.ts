@@ -239,7 +239,7 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
       if (run.busy) return stream.close("A call can start once the run settles.");
       const writer = (yield* Trace.get()) ?? new NullTraceWriter();
       const parent = (yield* TraceParent.get()) ?? null;
-      const log = (event: { type: `meeting:${string}` } & Record<string, unknown>): void =>
+      const log = (event: { type: string } & Record<string, unknown>): void =>
         writeTrace(writer, parent, { ...event, stream: stream.address } as TraceBody);
       const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts, observations, ocr));
       // The stream going ends the meeting; the meeting going, to other work or a failure, ends the stream.
@@ -255,7 +255,7 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
 }
 
 function* meeting(
-  stream: LiveStream, session: Session, run: Execution, trace: (event: { type: `meeting:${string}` } & Record<string, unknown>) => void,
+  stream: LiveStream, session: Session, run: Execution, trace: (event: { type: string } & Record<string, unknown>) => void,
   thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>, observations: Subscription<FrameObservation, void>,
   ocrCache?: OcrCache,
 ): Operation<void> {
@@ -938,6 +938,7 @@ function* meeting(
       store: attachmentsStore,
       keep: VISUAL_CORTEX_KEEP,
       note: frameNote,
+      trace: (event) => trace({ ...event, stream: stream.address }),
       onEvent: (event) => {
         const notedLines = pendingOcrLines.get(event.observation.id);
         pendingOcrLines.delete(event.observation.id);
