@@ -523,6 +523,7 @@ function* meeting(
   const heardSince: Extract<LiveFact, { type: "heard" }>[] = [];
   const somethingHeard = createQueue<void, void>();
   const latestCommitted = new Map<string, VisualCortexEvent>();
+  const committedById = new Map<string, VisualCortexEvent>();
   let pendingTrigger: ChangeTriggerRequest | null = null;
   let changeQueued = false;
   let speculationSeq = 0;
@@ -832,17 +833,25 @@ function* meeting(
     if (!stopped) found.push({ task: wordsOf(task), findings: findings || "Nothing came of it.", movedOn: readerTurns > task.askedAt });
   }
 
-  /** Wait for a committed observation at or after the trigger, unless a newer trigger/speech/reader end wins. */
-  function* committedAtLeast(atMs: number, track: string): Operation<VisualCortexEvent | undefined> {
+  /** Wait for the trigger's committed observation; if it was coalesced, use the newer committed observation. */
+  function* committedFor(trigger: ChangeTriggerRequest['trigger']): Operation<{ event: VisualCortexEvent; association: 'exact' | 'coalesced' } | undefined> {
     return yield* scoped(function* () {
       for (;;) {
-        const event = latestCommitted.get(track);
-        if (event && event.observation.endMs >= atMs) return event;
-        if (stream.trackEnds.ended(track)) return undefined;
+        const exact = committedById.get(trigger.observationId ?? '');
+        if (exact) return { event: exact, association: 'exact' };
+        const latest = latestCommitted.get(trigger.track);
+        if (latest && latest.observation.endMs >= trigger.atMs && latest.observation.id !== trigger.observationId) {
+          return { event: latest, association: 'coalesced' };
+        }
+        if (stream.trackEnds.ended(trigger.track)) return undefined;
         const subscription = yield* committedSignal;
-        const again = latestCommitted.get(track);
-        if (again && again.observation.endMs >= atMs) return again;
-        if (stream.trackEnds.ended(track)) return undefined;
+        const againExact = committedById.get(trigger.observationId ?? '');
+        if (againExact) return { event: againExact, association: 'exact' };
+        const againLatest = latestCommitted.get(trigger.track);
+        if (againLatest && againLatest.observation.endMs >= trigger.atMs && againLatest.observation.id !== trigger.observationId) {
+          return { event: againLatest, association: 'coalesced' };
+        }
+        if (stream.trackEnds.ended(trigger.track)) return undefined;
         const next = yield* subscription.next();
         if (next.done) return undefined;
       }
@@ -853,8 +862,8 @@ function* meeting(
   function* speculate(pool: PoolContext, request: ChangeTriggerRequest): Operation<void> {
     const trigger = request.trigger;
     if (!cortex || readerEnded || speakingNow || heardSince.length > 0 || stream.trackEnds.ended(trigger.track)) return;
-    const event = yield* race([
-      scoped(function* () { return (yield* committedAtLeast(trigger.atMs, trigger.track)) ?? null; }),
+    const selected = yield* race([
+      scoped(function* () { return (yield* committedFor(trigger)) ?? null; }),
       scoped(function* () { const speech = yield* speechSignal; yield* speech.next(); return null; }),
       scoped(function* () { const readerEnd = yield* readerEndSignal; yield* readerEnd.next(); return null; }),
       scoped(function* () { const change = yield* triggerSignal; yield* change.next(); return null; }),
@@ -863,7 +872,8 @@ function* meeting(
         return null;
       }))),
     ]);
-    if (!event) return;
+    if (!selected) return;
+    const event = selected.event;
     const observation = event.observation;
     const requestId = request.id;
     const prompt = render("meeting.speculate");
@@ -880,7 +890,7 @@ function* meeting(
         });
         agent = yield* pool.spawn({ content: prompt, systemPrompt: "", key, assignedAbility: SPECULATION, enableThinking: false, eagerGrammar: grammar, eagerGrammarOrder: "sampleFirst" });
         const agentId = agent.id;
-        trace({ type: "meeting:speculate", requestId, observationId: observation.id, source: observation.source, track: observation.track, atMs: observation.endMs, agentId, key });
+        trace({ type: "meeting:speculate", requestId, observationId: observation.id, triggerObservationId: trigger.observationId, association: selected.association, source: observation.source, track: observation.track, atMs: observation.endMs, agentId, key });
         const final = yield* pool.waitFor(agent);
         const raw = (final.result ?? "").trim();
         let decision: { kind?: unknown; message?: unknown } | null = null;
@@ -974,6 +984,7 @@ function* meeting(
       for (let next = yield* activeCortex.committed.next(); !next.done; next = yield* activeCortex.committed.next()) {
         const event = next.value;
         latestCommitted.set(event.observation.track, event);
+        committedById.set(event.observation.id, event);
         yield* committedSignal.send();
       }
     });
