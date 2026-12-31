@@ -16,7 +16,7 @@ declare module '@lloyal-labs/lloyal-agents' {
     'meeting:waiting': { stream: string; for: 'reader'; tasks: number[] };
     'meeting:woke': { stream: string; by: 'heard' | 'found' | 'over' | 'change'; task?: number; requestId?: string };
     'meeting:cortex': { stream: string; observationId: string; source: string; track: string; outcome: 'admitted' | 'refused'; alreadyLive?: boolean; moved?: number; reason?: string; note: string; ms?: number };
-    'meeting:speculate': { stream: string; requestId: string; observationId: string; source: string; track: string; atMs: number; agentId: number; key: string };
+    'meeting:speculate': { stream: string; requestId: string; observationId: string; triggerObservationId?: string; association?: 'exact' | 'coalesced'; source: string; track: string; atMs: number; agentId: number; key: string };
     'meeting:speculateDecision': { stream: string; requestId: string; agentId?: number; decision: 'silent' | 'respond' | 'stale' | 'superseded'; text?: string; moved?: number };
     'meeting:task': { stream: string; task?: number; step: 'delegated' | 'notDelegated' | 'noRoom' | 'updated' | 'handingIn' | 'cancelled' | 'worked'; words?: string; agentId?: number; source?: string | null; sequences?: number; error?: string; change?: string; ms?: number; cancelled?: boolean; failed?: string | null; toolCalls?: number; findings?: string };
     'meeting:policyFailed': { stream: string; agentId: number; error: string };
