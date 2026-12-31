@@ -38,7 +38,7 @@ import { Attachments, Ctx, Events, FastForwardRefused, NullTraceWriter, SpawnRef
 import type { TraceBody } from "@lloyal-labs/lloyal-agents";
 import type { Agent, Orchestrator, PoolContext, Tool } from "@lloyal-labs/lloyal-agents";
 import { useLiveVisualCortex } from "@lloyal-labs/live";
-import type { FrameObservation, LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, VisualCortex, VisualCortexEvent } from "@lloyal-labs/live";
+import type { ChangeTriggerRequest, FrameObservation, LiveFact, LiveJoinContext, LivePerceptionView, LiveStream, VisualCortex, VisualCortexEvent } from "@lloyal-labs/live";
 import { ability, abilityToc, citedReport, participating, renderAgentPreamble, renderSpine, service, useWire } from "@lloyal-labs/rig";
 import { CreateTasks, ReadTasks, Tasks } from "@lloyal-labs/conversation-ability";
 import type { Ability, Handlers, OcrReading } from "@lloyal-labs/rig";
@@ -231,8 +231,8 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
   return {
     handlers: { *toggle_thinking() { yield* thinkingToggled.send(); } },
     join: function* join(stream, context) {
-      const { perception, observations } = context;
-      if (!perception || !observations) return stream.close("This harness did not offer live perception.");
+      const { perception, triggers, observations } = context;
+      if (!perception || !triggers || !observations) return stream.close("This harness did not offer live perception.");
       const facts = stream.facts;
       // A stream opened only to read an answer aloud never carries the reader's track, and is never a meeting.
       if (!(yield* joins(facts, READER))) return;
@@ -241,7 +241,7 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
       const parent = (yield* TraceParent.get()) ?? null;
       const log = (event: { type: `meeting:${string}` } & Record<string, unknown>): void =>
         writeTrace(writer, parent, { ...event, stream: stream.address } as TraceBody);
-      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts, observations, ocr));
+      const over = yield* run.replace(MEETING, () => meeting(stream, session, run, log, thinkingToggled, perception, facts, triggers, observations, ocr));
       // The stream going ends the meeting; the meeting going, to other work or a failure, ends the stream.
       yield* ensure(function* () {
         log({ type: "meeting:left", running: run.current });
@@ -256,7 +256,7 @@ export function meetings({ run, session, ocr }: { run: Execution; session: Sessi
 
 function* meeting(
   stream: LiveStream, session: Session, run: Execution, trace: (event: { type: `meeting:${string}` } & Record<string, unknown>) => void,
-  thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>, observations: Subscription<FrameObservation, void>,
+  thinkingToggled: Channel<void, void>, perception: LivePerceptionView, facts: Subscription<LiveFact, void>, triggers: Subscription<ChangeTriggerRequest, void>, observations: Subscription<FrameObservation, void>,
   ocrCache?: OcrCache,
 ): Operation<void> {
   const ctx = yield* Ctx.expect();
@@ -522,14 +522,24 @@ function* meeting(
   // pieces, and each piece is not a turn of its own.
   const heardSince: Extract<LiveFact, { type: "heard" }>[] = [];
   const somethingHeard = createQueue<void, void>();
-  const pendingVisual = new Map<string, VisualCortexEvent>();
+  const latestCommitted = new Map<string, VisualCortexEvent>();
+  let pendingTrigger: ChangeTriggerRequest | null = null;
   let changeQueued = false;
   let speculationSeq = 0;
   const changeWake = createQueue<void, void>();
+  const committedSignal = createChannel<void, void>();
+  const triggerSignal = createChannel<void, void>();
   const speechSignal = createSignal<void, void>();
   const readerEndSignal = createSignal<void, void>();
   let readerEnded = false;
   let speakingNow = false;
+  yield* spawn(function* () {
+    for (let next = yield* triggers.next(); !next.done; next = yield* triggers.next()) {
+      pendingTrigger = next.value;
+      yield* triggerSignal.send();
+      if (!changeQueued) { changeQueued = true; changeWake.add(); }
+    }
+  });
   /** How far the view has sounded the agent's voice, as a count of its samples: what a turn's trace says was heard. */
   let played = 0;
   let bargeIn: ((at: number) => void) | null = null;
@@ -822,11 +832,40 @@ function* meeting(
     if (!stopped) found.push({ task: wordsOf(task), findings: findings || "Nothing came of it.", movedOn: readerTurns > task.askedAt });
   }
 
-  /** Fork a speculative continuation after a committed visual observation; keep only a real response. */
-  function* speculate(pool: PoolContext, event: VisualCortexEvent): Operation<void> {
+  /** Wait for a committed observation at or after the trigger, unless a newer trigger/speech/reader end wins. */
+  function* committedAtLeast(atMs: number, track: string): Operation<VisualCortexEvent | undefined> {
+    return yield* scoped(function* () {
+      for (;;) {
+        const event = latestCommitted.get(track);
+        if (event && event.observation.endMs >= atMs) return event;
+        if (stream.trackEnds.ended(track)) return undefined;
+        const subscription = yield* committedSignal;
+        const again = latestCommitted.get(track);
+        if (again && again.observation.endMs >= atMs) return again;
+        if (stream.trackEnds.ended(track)) return undefined;
+        const next = yield* subscription.next();
+        if (next.done) return undefined;
+      }
+    });
+  }
+
+  /** Fork a speculative continuation when a change trigger selects a committed visual observation. */
+  function* speculate(pool: PoolContext, request: ChangeTriggerRequest): Operation<void> {
+    const trigger = request.trigger;
+    if (!cortex || readerEnded || speakingNow || heardSince.length > 0 || stream.trackEnds.ended(trigger.track)) return;
+    const event = yield* race([
+      scoped(function* () { return (yield* committedAtLeast(trigger.atMs, trigger.track)) ?? null; }),
+      scoped(function* () { const speech = yield* speechSignal; yield* speech.next(); return null; }),
+      scoped(function* () { const readerEnd = yield* readerEndSignal; yield* readerEnd.next(); return null; }),
+      scoped(function* () { const change = yield* triggerSignal; yield* change.next(); return null; }),
+      ...([...delegated].map(([, task]) => scoped(function* () {
+        yield* pool.waitFor(task.agent);
+        return null;
+      }))),
+    ]);
+    if (!event) return;
     const observation = event.observation;
-    if (!cortex || readerEnded || speakingNow || heardSince.length > 0 || stream.trackEnds.ended(observation.track)) return;
-    const requestId = observation.id;
+    const requestId = request.id;
     const prompt = render("meeting.speculate");
     const grammar = ctx.jsonSchemaToGrammarSync(JSON.stringify(SPECULATION_DECISION_SCHEMA));
     const key = `speculate-${++speculationSeq}`;
@@ -867,8 +906,6 @@ function* meeting(
         }
         let moved: number;
         try {
-          // Commit while the fork still holds the spine, so no visual mutation can land between the
-          // decision and its assistant turn.
           moved = yield* pool.appendAssistantTurnToSpine(text);
         } catch (error) {
           trace({ type: "meeting:speculateDecision", requestId, agentId, decision: "stale", text });
@@ -888,6 +925,11 @@ function* meeting(
       scoped(function* () {
         const readerEnd = yield* readerEndSignal;
         yield* readerEnd.next();
+        return false;
+      }),
+      scoped(function* () {
+        const change = yield* triggerSignal;
+        yield* change.next();
         return false;
       }),
       ...([...delegated].map(([, task]) => scoped(function* () {
@@ -931,8 +973,8 @@ function* meeting(
     yield* spawn(function* () {
       for (let next = yield* activeCortex.committed.next(); !next.done; next = yield* activeCortex.committed.next()) {
         const event = next.value;
-        pendingVisual.set(event.observation.track, event);
-        if (!changeQueued) { changeQueued = true; changeWake.add(); }
+        latestCommitted.set(event.observation.track, event);
+        yield* committedSignal.send();
       }
     });
     // The agent picks up by greeting the person: a turn of the app's own, before anything is heard.
@@ -942,14 +984,11 @@ function* meeting(
       // comes first: its wake, or one of the sub-agents at work stopping for good. A sub-agent that stopped while
       // a turn was being spoken is found here at once: waiting on one that is over answers immediately.
       while (heardSince.length === 0 && found.length === 0) {
-        const pending = pendingVisual.entries().next();
-        if (!pending.done) {
-          const [track, event] = pending.value;
-          pendingVisual.delete(track);
-          if (!stream.trackEnds.ended(track)) {
-            trace({ type: "meeting:woke", by: "change", requestId: event.observation.id });
-            yield* speculate(pool, event);
-          }
+        if (pendingTrigger) {
+          const request = pendingTrigger;
+          pendingTrigger = null;
+          trace({ type: "meeting:woke", by: "change", requestId: request.id });
+          yield* speculate(pool, request);
           continue;
         }
         trace({ type: "meeting:waiting", for: "reader", tasks: [...delegated.keys()] });
