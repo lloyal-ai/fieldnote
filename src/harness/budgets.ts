@@ -76,7 +76,7 @@ export const BUDGETS = {
    *  cap. The context lines hold room back for the conversation to go on in and for a sub-agent that must give
    *  way to hand in what it found, which it always does, however little it has done. */
   meeting: {
-    context: { softLimit: 8192, hardLimit: 6144 },
+    context: { softLimit: 8192, hardLimit: 1024, foregroundReserve: 7168 },
     recoveryShape: "parallel",
     recovery: { minToolCalls: 0, minTokens: 0 },
   },
