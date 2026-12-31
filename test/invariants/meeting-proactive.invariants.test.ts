@@ -35,33 +35,56 @@ function staleDecisions(trace: Trace): string[] {
     .map((e) => `stale decision for ${String(e.requestId ?? "?")}: ${String(e.text ?? "")}`);
 }
 
-/** P2: every respond decision commits an assistant turn and speaks without being cancelled before audio. */
+/** P2: every proactive interaction is one transaction: the decision, assistant commit and utterance share one
+ *  correlation ID, and no assistant turn may enter the spine without a decision and delivery. */
 function unsaidResponses(trace: Trace): string[] {
   const violations: string[] = [];
   const decisions = trace.filter((e) => e.type === "meeting:speculateDecision" && e.decision === "respond");
   const assistantTurns = trace.filter((e) => e.type === "spine:assistantTurn");
-  const utterances = new Map<string, { text?: string; steps: Array<{ step: string; ts: number }> }>();
+  const utterances = new Map<string, { correlationId?: string; text?: string; steps: Array<{ step: string; ts: number }> }>();
   for (const e of trace) {
     if (e.type !== "stream:utterance") continue;
     const id = String(e.requestId ?? "");
-    const entry = utterances.get(id) ?? { steps: [] };
+    const entry = utterances.get(id) ?? { ...(typeof e.correlationId === "string" ? { correlationId: e.correlationId } : {}), steps: [] };
     if (e.step === "asked" && typeof e.text === "string") entry.text = e.text;
     entry.steps.push({ step: String(e.step ?? ""), ts: Number(e.ts ?? 0) });
     utterances.set(id, entry);
   }
+  const byCorrelation = new Map<string, typeof assistantTurns[number]>();
+  for (const turn of assistantTurns) {
+    const id = typeof turn.correlationId === "string" ? turn.correlationId : "";
+    if (!id) { violations.push(`assistant turn ${String(turn.content ?? "")} has no correlation id`); continue; }
+    if (byCorrelation.has(id)) violations.push(`correlation ${id} has more than one assistant turn`);
+    byCorrelation.set(id, turn);
+  }
+  const decisionsByCorrelation = new Map<string, typeof decisions[number]>();
   for (const d of decisions) {
+    const id = typeof d.correlationId === "string" ? d.correlationId : "";
+    if (!id) { violations.push(`respond ${String(d.requestId ?? "?")} has no correlation id`); continue; }
+    if (decisionsByCorrelation.has(id)) violations.push(`correlation ${id} has more than one respond decision`);
+    decisionsByCorrelation.set(id, d);
+  }
+  for (const d of decisions) {
+    const correlationId = typeof d.correlationId === "string" ? d.correlationId : "";
+    if (!correlationId) continue;
     const text = String(d.text ?? "");
     const decisionTs = Number(d.ts ?? 0);
-    if (!assistantTurns.some((e) => Number(e.ts ?? 0) >= decisionTs - 100 && e.content === text)) {
-      violations.push(`respond ${String(d.requestId)} has no assistant turn commit`);
-    }
-    const utterance = [...utterances.values()].find((u) => u.text === text && u.steps.some((s) => s.step === "asked" && s.ts >= decisionTs - 100));
-    if (!utterance) { violations.push(`respond ${String(d.requestId)} has no utterance`); continue; }
+    const turn = byCorrelation.get(correlationId);
+    if (!turn || turn.content !== text) violations.push(`respond ${String(d.requestId)} has no correlated assistant turn commit`);
+    else if (Number(turn.ts ?? 0) < decisionTs - 100) violations.push(`respond ${String(d.requestId)} committed before its decision`);
+    const utterance = [...utterances.values()].find((u) => u.correlationId === correlationId);
+    if (!utterance) { violations.push(`respond ${String(d.requestId)} has no correlated utterance`); continue; }
+    if (utterance.text !== text) violations.push(`respond ${String(d.requestId)} utterance text differs from its decision`);
     const firstAudio = utterance.steps.find((s) => s.step === "firstAudioSent");
     const cancel = utterance.steps.find((s) => s.step === "cancelAsked");
     if (!firstAudio) violations.push(`respond ${String(d.requestId)} never reached firstAudioSent`);
     if (cancel && (!firstAudio || cancel.ts < firstAudio.ts)) {
       violations.push(`respond ${String(d.requestId)} was cancelled before first audio`);
+    }
+  }
+  for (const [correlationId, turn] of byCorrelation) {
+    if (!decisionsByCorrelation.has(correlationId)) {
+      violations.push(`assistant turn ${String(turn.content ?? "")} (${correlationId}) has no respond decision`);
     }
   }
   const refused = trace.filter((e) => e.type === "spine:assistantTurnRefused");
@@ -175,8 +198,10 @@ test("a proactive response commits and speaks while a visual observation is refu
     if (sent.type !== "audio" || sent.track !== "agent") return;
     sounded += (sent.pcm ?? sent.samples)?.length ?? 240;
     const played = sounded;
-    setTimeout(() => view.say({ type: "played", track: "agent", sample: played }), 2);
-    if (armed) proactiveAudio();
+    setTimeout(() => {
+      view.say({ type: "played", track: "agent", sample: played });
+      if (armed && played >= 960) proactiveAudio();
+    }, 2);
   };
   const channel: EngineChannel = {
     send(message) { heard(message); },
@@ -232,10 +257,20 @@ test("a proactive response commits and speaks while a visual observation is refu
       gotProactiveAudio,
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("proactive response did not speak")), 4_000)),
     ]);
+    // Let the accepted append settle in the pool before ending the call.
+    await new Promise((resolve) => setTimeout(resolve, 100));
     await halt();
     const run = await runPromise;
     const trace = run.trace as unknown as Trace;
     expectInvariants(trace);
+    const modelInputs = trace.filter((e) => e.type === "model:input") as { input?: { digest?: string } }[];
+    assert.ok(modelInputs.length > 0, "model calls recorded model:input manifests");
+    assert.ok(modelInputs.every((e) => typeof e.input?.digest === "string"), "each model:input manifest is content-addressed");
+    const cortexStates = trace.filter((e) => e.type === "cortex:state") as { action?: string; state?: { pending?: unknown[]; admittedThrough?: unknown; committed?: unknown; keep?: number; liveMedia?: unknown[] } }[];
+    assert.ok(cortexStates.some((e) => e.action === "observation"), "cortex observations are recorded");
+    assert.ok(cortexStates.some((e) => e.action === "admission"), "cortex admissions are recorded");
+    assert.ok(cortexStates.some((e) => e.action === "eviction"), "cortex evictions are recorded");
+    assert.ok(cortexStates.every((e) => Array.isArray(e.state?.pending) && e.state?.admittedThrough !== undefined && e.state?.committed !== undefined && typeof e.state?.keep === "number" && Array.isArray(e.state?.liveMedia)), "every cortex decision carries full state");
     assert.ok(trace.some((e) => e.type === "meeting:cortex" && e.outcome === "refused"), "the held-spine observation was refused rather than queued");
     assert.ok(trace.some((e) => e.type === "meeting:speculateDecision" && e.decision === "respond"), "a current change produced a proactive response");
   } finally {
@@ -247,17 +282,25 @@ test("the proactive invariants reject the regressions they lock", () => {
   assert.match(staleDecisions([{ type: "meeting:speculateDecision", decision: "stale", requestId: "trg-1", text: "old" }]).join(" "), /stale decision/);
 
   assert.match(
-    unsaidResponses([{ type: "meeting:speculateDecision", decision: "respond", requestId: "trg-1", text: "now", ts: 10 }]).join(" "),
-    /no assistant turn commit/,
+    unsaidResponses([{ type: "meeting:speculateDecision", decision: "respond", requestId: "trg-1", correlationId: "c1", text: "now", ts: 10 }]).join(" "),
+    /no correlated assistant turn commit/,
   );
   assert.match(
     unsaidResponses([
-      { type: "meeting:speculateDecision", decision: "respond", requestId: "trg-1", text: "now", ts: 10 },
-      { type: "spine:assistantTurn", content: "now", ts: 11 },
-      { type: "stream:utterance", requestId: "u1", step: "asked", text: "now", ts: 12 },
-      { type: "stream:utterance", requestId: "u1", step: "cancelAsked", ts: 13 },
+      { type: "meeting:speculateDecision", decision: "respond", requestId: "trg-1", correlationId: "c1", text: "now", ts: 10 },
+      { type: "spine:assistantTurn", content: "now", correlationId: "c1", ts: 11 },
+      { type: "stream:utterance", requestId: "u1", correlationId: "c1", step: "asked", text: "now", ts: 12 },
+      { type: "stream:utterance", requestId: "u1", correlationId: "c1", step: "cancelAsked", ts: 13 },
     ]).join(" "),
     /cancelled before first audio/,
+  );
+  assert.match(
+    unsaidResponses([{ type: "spine:assistantTurn", content: "unspoken", correlationId: "c1", ts: 11 }]).join(" "),
+    /has no respond decision/,
+  );
+  assert.match(
+    unsaidResponses([{ type: "spine:assistantTurn", content: "unspoken", ts: 11 }]).join(" "),
+    /has no correlation id/,
   );
   assert.match(unsaidResponses([{ type: "spine:assistantTurnRefused", reason: "pressure" }]).join(" "), /assistant turn refusal/);
 
