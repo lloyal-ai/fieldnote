@@ -88,35 +88,29 @@ function refusalRetryStorm(trace: Trace): string[] {
   return violations;
 }
 
-/** P5: never decide on a superseded observation: a newer trigger aborts older speculation, and a respond is
- *  never committed after a newer observation for the same track has been admitted. */
+/** P5: never decide on a superseded observation: a decision is never emitted after a newer committed
+ *  visual observation was admitted for the same track; a superseded decision is an explicit skip. */
 function supersededResponses(trace: Trace): string[] {
   const violations: string[] = [];
-  const triggers = new Map<string, { ts: number; track?: string; observationId?: string }>();
+  const specs = new Map<string, { ts: number; track?: string; observationId?: string }>();
   for (const e of trace) {
-    if (e.type === "meeting:opened") { triggers.clear(); continue; }
-    if (e.type !== "perception:trigger") continue;
-    const trigger = e.trigger as { track?: string; observationId?: string } | undefined;
-    triggers.set(String(e.requestId ?? ""), { ts: Number(e.ts ?? 0), ...(trigger?.track ? { track: trigger.track } : {}), ...(trigger?.observationId ? { observationId: trigger.observationId } : {}) });
+    if (e.type === "meeting:opened") { specs.clear(); continue; }
+    if (e.type !== "meeting:speculate") continue;
+    specs.set(String(e.requestId ?? ""), { ts: Number(e.ts ?? 0), ...(e.track ? { track: String(e.track) } : {}), ...(e.observationId ? { observationId: String(e.observationId) } : {}) });
   }
   for (const d of trace) {
-    if (d.type !== "meeting:speculateDecision") continue;
+    if (d.type !== "meeting:speculateDecision" || d.decision === "superseded") continue;
     const requestId = String(d.requestId ?? "");
-    const trigger = triggers.get(requestId);
-    if (!trigger) continue;
+    const spec = specs.get(requestId);
+    if (!spec) continue;
     const decisionTs = Number(d.ts ?? 0);
-    const newerTrigger = trace.some((e) => e.type === "perception:trigger"
-      && String(e.requestId ?? "") !== requestId
-      && (e.trigger as { track?: string } | undefined)?.track === trigger.track
-      && Number(e.ts ?? 0) > trigger.ts && Number(e.ts ?? 0) <= decisionTs);
-    if (newerTrigger) violations.push(`decision for superseded ${requestId}: a newer trigger arrived on ${trigger.track ?? "?"}`);
-    if (d.decision !== "respond") continue;
-    const newerAdmitted = trace.some((e) => e.type === "meeting:cortex"
+    const newerCommitted = trace.some((e) => e.type === "meeting:cortex"
       && e.outcome === "admitted"
-      && e.track === trigger.track
-      && String(e.observationId ?? "") !== trigger.observationId
-      && Number(e.ts ?? 0) > trigger.ts && Number(e.ts ?? 0) <= decisionTs);
-    if (newerAdmitted) violations.push(`respond for superseded ${requestId}: a newer observation was admitted on ${trigger.track ?? "?"} before the decision`);
+      && e.alreadyLive !== true
+      && e.track === spec.track
+      && String(e.observationId ?? "") !== spec.observationId
+      && Number(e.ts ?? 0) > spec.ts && Number(e.ts ?? 0) <= decisionTs);
+    if (newerCommitted) violations.push(`decision for superseded ${requestId}: a newer committed observation was admitted on ${spec.track ?? "?"}`);
   }
   return violations;
 }
@@ -286,20 +280,29 @@ test("the proactive invariants reject the regressions they lock", () => {
   assert.match(
     supersededResponses([
       { type: "meeting:opened", ts: 1 },
-      { type: "perception:trigger", requestId: "trg-1", ts: 10, trigger: { track: "camera", observationId: "obs-1" } },
-      { type: "meeting:cortex", outcome: "admitted", track: "camera", observationId: "obs-2", ts: 20 },
-      { type: "meeting:speculateDecision", requestId: "trg-1", decision: "respond", text: "old", ts: 30 },
+      { type: "meeting:speculate", requestId: "obs-1", ts: 10, track: "camera", observationId: "obs-1" },
+      { type: "meeting:cortex", outcome: "admitted", alreadyLive: false, track: "camera", observationId: "obs-2", ts: 20 },
+      { type: "meeting:speculateDecision", requestId: "obs-1", decision: "respond", text: "old", ts: 30 },
     ]).join(" "),
-    /newer observation was admitted/,
+    /newer committed observation was admitted/,
   );
   assert.match(
     supersededResponses([
       { type: "meeting:opened", ts: 1 },
-      { type: "perception:trigger", requestId: "trg-1", ts: 10, trigger: { track: "camera", observationId: "obs-1" } },
-      { type: "perception:trigger", requestId: "trg-2", ts: 20, trigger: { track: "camera", observationId: "obs-2" } },
-      { type: "meeting:speculateDecision", requestId: "trg-1", decision: "respond", text: "old", ts: 30 },
+      { type: "meeting:speculate", requestId: "obs-1", ts: 10, track: "camera", observationId: "obs-1" },
+      { type: "meeting:cortex", outcome: "admitted", alreadyLive: false, track: "camera", observationId: "obs-2", ts: 20 },
+      { type: "meeting:speculateDecision", requestId: "obs-1", decision: "silent", text: "", ts: 30 },
     ]).join(" "),
-    /decision for superseded trg-1/,
+    /decision for superseded obs-1/,
+  );
+  assert.deepEqual(
+    supersededResponses([
+      { type: "meeting:opened", ts: 1 },
+      { type: "meeting:speculate", requestId: "obs-1", ts: 10, track: "camera", observationId: "obs-1" },
+      { type: "meeting:cortex", outcome: "admitted", alreadyLive: false, track: "camera", observationId: "obs-2", ts: 20 },
+      { type: "meeting:speculateDecision", requestId: "obs-1", decision: "superseded", text: "old", ts: 30 },
+    ]),
+    [],
   );
 
   assert.match(

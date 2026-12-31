@@ -1,6 +1,6 @@
 /**
  * A meeting sees a shared screen: frames enter the rolling visual cortex, turns fork the spine after the cortex
- * catches up, and change triggers drive speculation without a separate visual admission path.
+ * catches up, and committed cortex admissions drive speculation without a separate visual admission path.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -194,9 +194,6 @@ test("a screen frame group is admitted into the meeting and the call continues",
         { on: (ev) => ev.type === "meeting:turn" && ev.ended === "kept" },
       ],
     });
-    const triggers = run.trace.filter((ev) => ev.type === "perception:trigger") as { requestId?: string; trigger?: { track?: string; observationId?: string } }[];
-    assert.ok(triggers.length >= 1);
-    assert.ok(triggers.every((event) => event.trigger?.track === "screen" && event.trigger.observationId !== undefined));
     const cortex = run.trace.filter((ev) => ev.type === "meeting:cortex") as { outcome?: string; observationId?: string; alreadyLive?: boolean }[];
     assert.ok(cortex.some((event) => event.outcome === "admitted" && event.alreadyLive === false));
     const cortexIndex = run.trace.findIndex((ev) => ev.type === "meeting:cortex" && (ev as { outcome?: string }).outcome === "admitted");
